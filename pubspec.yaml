@@ -1,0 +1,20 @@
+name: veil
+description: Veil mobile and desktop reader.
+publish_to: none
+version: 3.1.0+14
+environment:
+  sdk: ^3.8.0
+dependencies:
+  crypto: ^3.0.6
+  html: ^0.15.5+1
+  video_player: 2.9.5
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  video_player_platform_interface: ^6.3.0
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+flutter:
+  uses-material-design: true
+

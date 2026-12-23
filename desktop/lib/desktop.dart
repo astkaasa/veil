@@ -1,0 +1,225 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:screen_retriever/screen_retriever.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:veil/catalog.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'video.dart';
+import 'web_session.dart';
+
+class SettingsStore {
+  SettingsStore(this.file);
+  final File file;
+  final values = <String, dynamic>{};
+  Future<void> _pending = Future.value();
+  Future<void> get flushed => _pending;
+
+  Future<void> read() async {
+    if (!await file.exists()) return;
+    final data = jsonDecode(await file.readAsString());
+    if (data is! Map<String, dynamic>) throw const FormatException();
+    values.addAll(data);
+  }
+
+  Future<void> set(String key, Object value) {
+    if (values[key] == value) return _pending;
+    values[key] = value;
+    return _pending = _pending
+        .then((_) async {
+          final tmp = File('${file.path}.tmp');
+          await tmp.writeAsString(jsonEncode(values), flush: true);
+          await tmp.rename(file.path);
+        })
+        .catchError((Object e) {
+          debugPrint('Veil: unable to persist settings (${e.runtimeType})');
+        });
+  }
+}
+
+class DesktopPlatform extends VeilPlatform with WindowListener {
+  DesktopPlatform(this.args);
+  final List<String> args;
+  final video = DesktopVideo();
+  @override
+  Future<List<int>> heights(String url) async => video.heights(url);
+  @override
+  Future<bool> chooseHeight(String url, int height) =>
+      video.choose(url, height);
+  late final SettingsStore store;
+  late final WebSession web;
+  Timer? _resize;
+
+  // GTK can show and focus the window before Flutter's first lifecycle event.
+  @override
+  bool foreground = true;
+  @override
+  void onWindowFocus() => foreground = true;
+  @override
+  void onWindowBlur() => foreground = false;
+  @override
+  void onWindowMinimize() => foreground = false;
+  @override
+  bool get desktop => true;
+  @override
+  Future<Map<String, dynamic>> initialize() async {
+    video.register();
+    final dir = await getApplicationSupportDirectory();
+    await dir.create(recursive: true);
+    store = SettingsStore(File('${dir.path}/settings.json'));
+    try {
+      await store.read();
+    } on FormatException {
+      await store.file.rename(
+        '${store.file.path}.invalid-${DateTime.now().millisecondsSinceEpoch}',
+      );
+    }
+    web = WebSession(dir);
+    await windowManager.ensureInitialized();
+    await windowManager.waitUntilReadyToShow(
+      const WindowOptions(title: 'Veil', minimumSize: Size(360, 420)),
+    );
+    final screens = await screenRetriever.getAllDisplays();
+    final saved = store.values['bounds'];
+    Rect? bounds;
+    if (saved is List && saved.length == 4 && saved.every((v) => v is num)) {
+      final v = saved.cast<num>().map((n) => n.toDouble()).toList();
+      final rect = Rect.fromLTWH(v[0], v[1], v[2], v[3]);
+      for (final screen in screens) {
+        final area =
+            (screen.visiblePosition ?? Offset.zero) &
+            (screen.visibleSize ?? screen.size);
+        if (area.contains(rect.topCenter + const Offset(0, 16)) &&
+            rect.width <= area.width &&
+            rect.height <= area.height) {
+          bounds = rect;
+        }
+      }
+    }
+    if (bounds != null) {
+      await windowManager.setBounds(bounds);
+    } else {
+      final size = (await screenRetriever.getPrimaryDisplay()).size;
+      await windowManager.setSize(
+        Size(
+          (size.width * .84).clamp(360, 1280),
+          (size.height * .82).clamp(420, 850),
+        ),
+      );
+      await windowManager.center();
+    }
+    windowManager.addListener(this);
+    await windowManager.setPreventClose(true);
+    await windowManager.show();
+    await windowManager.focus();
+    final link = args
+        .where((s) => siteOf(Uri.tryParse(s) ?? Uri()) >= 0)
+        .firstOrNull;
+    return {
+      ...store.values,
+      'cacheDir': (await getApplicationCacheDirectory()).path,
+      'url': link,
+    };
+  }
+
+  bool _closing = false;
+  @override
+  Future<void> onWindowClose() async {
+    if (_closing) return;
+    _closing = true;
+    _resize?.cancel();
+    // Unmount textures and persist progress while the engine is still alive.
+    runApp(const SizedBox.shrink());
+    await WidgetsBinding.instance.endOfFrame.timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () {},
+    );
+    await store.flushed;
+    if (Platform.isLinux) {
+      await const MethodChannel('veil/desktop').invokeMethod<void>('quit');
+    } else {
+      await windowManager.destroy();
+    }
+  }
+
+  @override
+  void onWindowMove() => _saveBounds();
+  @override
+  void onWindowResize() => _saveBounds();
+  void _saveBounds() {
+    _resize?.cancel();
+    _resize = Timer(const Duration(milliseconds: 350), () async {
+      if (await windowManager.isFullScreen() ||
+          await windowManager.isMaximized() ||
+          await windowManager.isMinimized()) {
+        return;
+      }
+      final r = await windowManager.getBounds();
+      if (r.width >= 360 && r.height >= 420) {
+        await store.set('bounds', [r.left, r.top, r.width, r.height]);
+      }
+    });
+  }
+
+  @override
+  Future<void> save(String name, Object value) =>
+      store.set(name == 'store' ? 'bookmarks' : name, value);
+  @override
+  Future<void> fullscreen(bool enabled) => windowManager.setFullScreen(enabled);
+  @override
+  Future<String?> cookies(String url) => web.cookies(url);
+  @override
+  String? userAgent(String url) => web.agent(url);
+  @override
+  Future<bool> verify(String url) async {
+    if (!await web.open(url, player: false)) {
+      await browser(url);
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  Future<Map<String, String>?> sitePlayer(String url) async {
+    if (!await web.open(url, player: true)) await browser(url);
+    return web.media;
+  }
+
+  @override
+  Future<void> browser(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri != null && siteOf(uri) >= 0) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  @override
+  Future<String?> bookmarks([String? export]) async {
+    const types = [
+      XTypeGroup(
+        label: 'Veil JSON',
+        extensions: ['json'],
+        uniformTypeIdentifiers: ['public.json'],
+      ),
+    ];
+    if (export != null) {
+      final path = await getSaveLocation(
+        suggestedName: 'Veil-bookmarks.json',
+        acceptedTypeGroups: types,
+      );
+      if (path == null) return null;
+      await File(path.path).writeAsString(export, flush: true);
+      return 'ok';
+    }
+    final file = await openFile(acceptedTypeGroups: types);
+    if (file == null) return null;
+    if (await file.length() > 4 * 1024 * 1024) throw const FormatException();
+    return file.readAsString();
+  }
+}

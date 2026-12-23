@@ -1,0 +1,68 @@
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+const tracks = MethodChannel('veil/tracks');
+const bridge = MethodChannel('veil/browser');
+VeilPlatform host = AndroidPlatform();
+
+/// Only the shell knows how preferences, web sessions and windows are hosted.
+abstract class VeilPlatform {
+  bool get desktop;
+  bool get foreground =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  Future<Map<String, dynamic>> initialize();
+  Future<void> save(String name, Object value);
+  Future<List<int>> heights(String url);
+  Future<bool> chooseHeight(String url, int height);
+  Future<String?> cookies(String url);
+  String? userAgent(String url) => null;
+  Future<bool> verify(String url);
+  Future<void> browser(String url);
+  Future<String?> bookmarks([String? export]);
+  Future<Map<String, String>?> sitePlayer(String url);
+  Future<Map<String, String>?> resolve(String url) async => null;
+  void cancel(String url) {}
+  Future<void> fullscreen(bool enabled) async {}
+}
+
+class AndroidPlatform extends VeilPlatform {
+  @override
+  bool get desktop => false;
+  @override
+  Future<Map<String, dynamic>> initialize() async =>
+      await bridge.invokeMapMethod<String, dynamic>('init') ?? {};
+  @override
+  Future<void> save(String name, Object value) =>
+      bridge.invokeMethod<void>(name, value);
+  @override
+  Future<List<int>> heights(String url) async =>
+      await tracks.invokeListMethod<int>('list', {'uri': url}) ?? const <int>[];
+  @override
+  Future<bool> chooseHeight(String url, int height) async =>
+      await tracks.invokeMethod<bool>('select', {
+        'uri': url,
+        'height': height,
+      }) ??
+      false;
+  @override
+  Future<String?> cookies(String url) =>
+      bridge.invokeMethod<String>('cookies', url);
+  @override
+  Future<bool> verify(String url) async =>
+      await bridge.invokeMethod<bool>('session', url) ?? false;
+  @override
+  Future<void> browser(String url) => bridge.invokeMethod<void>('browser', url);
+  @override
+  Future<String?> bookmarks([String? export]) =>
+      bridge.invokeMethod<String>(export == null ? 'import' : 'export', export);
+  @override
+  Future<Map<String, String>?> sitePlayer(String url) =>
+      bridge.invokeMapMethod<String, String>('sitePlayer', url);
+  @override
+  Future<Map<String, String>?> resolve(String url) =>
+      bridge.invokeMapMethod<String, String>('resolve', url);
+  @override
+  void cancel(String url) {
+    bridge.invokeMethod<void>('cancelResolve', url);
+  }
+}

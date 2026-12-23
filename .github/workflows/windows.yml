@@ -1,0 +1,25 @@
+name: Windows x64
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.32.8
+          channel: stable
+      - run: .\build.cmd
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Veil-Windows-x64
+          path: Veil-3.1.0-windows-x64.zip
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error

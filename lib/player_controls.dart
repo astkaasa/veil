@@ -1,0 +1,587 @@
+part of 'player.dart';
+
+class _Controls extends StatefulWidget {
+  final VideoPlayerController video;
+  final MovieState owner;
+  final bool expanded;
+  final VoidCallback expand;
+  const _Controls(
+    this.video,
+    this.owner,
+    this.expanded,
+    this.expand, {
+    super.key,
+  });
+  @override
+  State<_Controls> createState() => _ControlState();
+}
+
+class _ControlState extends State<_Controls> {
+  VideoPlayerController get v => widget.video;
+  Timer? hide, seekTimer, feedbackTimer;
+  bool visible = true,
+      locked = false,
+      boost = false,
+      wasPlaying = false,
+      left = false;
+  BoxFit fit = BoxFit.contain;
+  String feedback = '';
+  Duration? target;
+  Duration anchor = Duration.zero;
+  double moved = 0, levelDelta = 0;
+  int get total => v.value.duration.inMilliseconds.clamp(1, 1 << 52);
+  bool get playing => v.value.isPlaying;
+  bool playingBefore = false;
+  bool get autoPip =>
+      !appLocked &&
+      widget.expanded &&
+      prefs['pip'] == true &&
+      playing &&
+      !locked;
+  bool armed = false;
+  void arm(bool value) {
+    if (host.desktop || armed == value) return;
+    armed = value;
+    bridge.invokeMethod<void>('autoPip', value);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    v.addListener(changed);
+    if (host.desktop) FocusManager.instance.addEarlyKeyEventHandler(onKey);
+    playingBefore = playing;
+    arm(autoPip);
+    schedule();
+  }
+
+  void changed() {
+    if (!mounted) return;
+    if (playingBefore != playing) {
+      playingBefore = playing;
+      arm(autoPip);
+      if (!playing && target == null) visible = true;
+      schedule();
+    }
+  }
+
+  void schedule() {
+    hide?.cancel();
+    if (playing && !boost && target == null) {
+      hide = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() => visible = false);
+      });
+    }
+  }
+
+  void reveal() {
+    setState(() => visible = true);
+    schedule();
+  }
+
+  void banner(String message) {
+    feedbackTimer?.cancel();
+    setState(() => feedback = message);
+    feedbackTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => feedback = '');
+    });
+  }
+
+  KeyEventResult onKey(KeyEvent event) {
+    if (!mounted ||
+        event is KeyUpEvent ||
+        !widget.owner.widget.active ||
+        locked ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        appLocked ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) toggle();
+    } else if (key == LogicalKeyboardKey.keyF ||
+        (widget.expanded && key == LogicalKeyboardKey.escape)) {
+      if (event is KeyDownEvent) widget.expand();
+    } else if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight) {
+      final step = key == LogicalKeyboardKey.arrowRight ? 5000 : -5000;
+      final pos = Duration(
+        milliseconds: (v.value.position.inMilliseconds + step).clamp(0, total),
+      );
+      v.seekTo(pos);
+      banner(clockText(pos));
+      reveal();
+    } else if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      final volume =
+          (v.value.volume + (key == LogicalKeyboardKey.arrowUp ? 0.05 : -0.05))
+              .clamp(0.0, 1.0);
+      v.setVolume(volume);
+      banner('音量 ${(volume * 100).round()}%');
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  void toggle() {
+    if (locked) return;
+    if (playing) {
+      v.pause();
+    } else {
+      v.play();
+    }
+    reveal();
+  }
+
+  void fast(bool on) {
+    if (locked || boost == on) return;
+    boost = on;
+    v.setPlaybackSpeed(on ? 2 : widget.owner.speed);
+    if (on) {
+      wasPlaying = playing;
+      v.play();
+      hide?.cancel();
+    } else {
+      if (!wasPlaying) v.pause();
+      schedule();
+    }
+    setState(() {});
+  }
+
+  void start() {
+    if (locked || target != null) return;
+    anchor = v.value.position;
+    moved = 0;
+    target = anchor;
+    wasPlaying = playing;
+    v.pause();
+    reveal();
+  }
+
+  void preview(int ms) {
+    if (locked || target == null) return;
+    setState(() => target = Duration(milliseconds: ms.clamp(0, total)));
+    seekTimer ??= Timer(const Duration(milliseconds: 200), () {
+      seekTimer = null;
+      if (mounted && target != null) v.seekTo(target!);
+    });
+  }
+
+  Future<void> end({bool cancel = false}) async {
+    if (target == null) return;
+    seekTimer?.cancel();
+    seekTimer = null;
+    final to = cancel ? anchor : target!;
+    setState(() => target = null);
+    await v.seekTo(to);
+    if (mounted &&
+        wasPlaying &&
+        !appLocked &&
+        widget.owner.widget.active &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        target == null &&
+        host.foreground) {
+      await v.play();
+    }
+    if (mounted) schedule();
+  }
+
+  Future<void> vertical(double dy, double height) async {
+    levelDelta -= dy / height;
+    if (!left && levelDelta.abs() < .065) return;
+    final delta = levelDelta;
+    levelDelta = 0;
+    final result = await bridge.invokeMethod<double>(
+      left ? 'brightness' : 'volume',
+      delta,
+    );
+    if (mounted && result != null) {
+      banner('${left ? "亮度" : "音量"} ${(100 * result).round()}%');
+    }
+  }
+
+  Future<void> pip() async {
+    if (!playing) await v.play();
+    if (!mounted) return;
+    inPip.value = true;
+    final ok = await bridge.invokeMethod<bool>('pip');
+    if (ok != true) {
+      inPip.value = false;
+      if (mounted) banner('此设备不支持画中画');
+    }
+  }
+
+  @override
+  void dispose() {
+    if (host.desktop) FocusManager.instance.removeEarlyKeyEventHandler(onKey);
+    v.removeListener(changed);
+    hide?.cancel();
+    feedbackTimer?.cancel();
+    seekTimer?.cancel();
+    if (boost &&
+        !v.value.hasError &&
+        widget.owner.mounted &&
+        widget.owner.video == v) {
+      v.setPlaybackSpeed(widget.owner.speed);
+    }
+    arm(false);
+    super.dispose();
+  }
+
+  Widget icon(String tip, IconData i, VoidCallback fn) => IconButton(
+    tooltip: tip,
+    style: IconButton.styleFrom(
+      backgroundColor: Colors.black45,
+      foregroundColor: Colors.white,
+      minimumSize: const Size(36, 36),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: Icon(i, size: 20),
+    onPressed: fn,
+  );
+  Widget timeline(VideoPlayerValue s, MovieState owner) => LayoutBuilder(
+    builder: (c, b) {
+      void move(double x) => preview((total * x / b.maxWidth).round());
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) {
+          start();
+          move(d.localPosition.dx);
+          end();
+        },
+        onHorizontalDragStart: (d) {
+          start();
+          move(d.localPosition.dx);
+        },
+        onHorizontalDragUpdate: (d) => move(d.localPosition.dx),
+        onHorizontalDragEnd: (_) => end(),
+        onHorizontalDragCancel: () => end(cancel: true),
+        child: SizedBox(
+          height: 42,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 1,
+                height: 18,
+                child: CustomPaint(
+                  painter: HeatGraph(
+                    owner.widget.page.highlights.heat,
+                    owner.fractions,
+                  ),
+                ),
+              ),
+              if (s.buffered.isNotEmpty)
+                LinearProgressIndicator(
+                  value: (s.buffered.last.end.inMilliseconds / total).clamp(
+                    0.0,
+                    1.0,
+                  ),
+                  backgroundColor: Colors.white24,
+                  color: Colors.white54,
+                ),
+              LinearProgressIndicator(
+                value:
+                    (target ?? s.position).inMilliseconds.clamp(0, total) /
+                    total,
+                color: const Color(0xff43e0bd),
+                backgroundColor: s.buffered.isEmpty
+                    ? Colors.white38
+                    : Colors.transparent,
+              ),
+              Align(
+                alignment: Alignment(
+                  (target ?? s.position).inMilliseconds.clamp(0, total) *
+                          2 /
+                          total -
+                      1,
+                  0,
+                ),
+                child: const CircleAvatar(
+                  radius: 5,
+                  backgroundColor: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+  @override
+  Widget build(BuildContext context) {
+    final view = ValueListenableBuilder<bool>(
+      valueListenable: inPip,
+      builder: (_, small, __) => ValueListenableBuilder<VideoPlayerValue>(
+        valueListenable: v,
+        builder: (ctx, s, _) {
+          final owner = widget.owner;
+          if (s.hasError) {
+            return Center(
+              child: TextButton(
+                onPressed: widget.expanded
+                    ? widget.expand
+                    : owner.widget.onRetry,
+                child: Text(widget.expanded ? '返回重试' : '播放失败，点此重试'),
+              ),
+            );
+          }
+          owner.updateMarks(s.duration);
+          final display = FittedBox(
+            fit: small ? BoxFit.contain : fit,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: s.size.width,
+              height: s.size.height,
+              child: VideoPlayer(v),
+            ),
+          );
+          if (small) {
+            return ColoredBox(
+              color: Colors.black,
+              child: SizedBox.expand(child: display),
+            );
+          }
+          return LayoutBuilder(
+            builder: (c, b) {
+              final width = b.maxWidth, height = b.maxHeight;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (target == null)
+                    display
+                  else
+                    Center(
+                      child: Container(
+                        height: height * .54,
+                        width: width * .6,
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.white38),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: display,
+                      ),
+                    ),
+                  GestureDetector(
+                    key: const ValueKey('surface'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (visible) {
+                        setState(() => visible = false);
+                      } else {
+                        reveal();
+                      }
+                    },
+                    onDoubleTap: locked ? null : toggle,
+                    onLongPressStart: locked ? null : (_) => fast(true),
+                    onLongPressEnd: (_) => fast(false),
+                    onLongPressCancel: () => fast(false),
+                    onHorizontalDragStart: locked ? null : (_) => start(),
+                    onHorizontalDragUpdate: locked
+                        ? null
+                        : (d) {
+                            moved += d.delta.dx;
+                            preview(
+                              anchor.inMilliseconds +
+                                  (moved / width * total.clamp(0, 120000))
+                                      .round(),
+                            );
+                          },
+                    onHorizontalDragEnd: (_) => end(),
+                    onHorizontalDragCancel: () => end(cancel: true),
+                    onVerticalDragStart: locked || host.desktop
+                        ? null
+                        : (d) {
+                            left = d.localPosition.dx < width / 2;
+                            levelDelta = 0;
+                          },
+                    onVerticalDragUpdate: locked || host.desktop
+                        ? null
+                        : (d) => vertical(d.delta.dy, height),
+                  ),
+                  if (target == null &&
+                      s.isBuffering &&
+                      playing &&
+                      !s.isCompleted)
+                    IgnorePointer(
+                      child: Center(child: StallIndicator(s.position)),
+                    ),
+                  if (visible && widget.expanded)
+                    Positioned(
+                      left: 8,
+                      top: 8,
+                      child: icon(
+                        locked ? '解锁' : '锁定',
+                        locked ? Icons.lock : Icons.lock_open,
+                        () {
+                          setState(() => locked = !locked);
+                          arm(autoPip);
+                          schedule();
+                        },
+                      ),
+                    ),
+                  if (visible && !locked && target == null) ...[
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Row(
+                        children: [
+                          if (widget.expanded)
+                            icon('倍速与清晰度', Icons.tune, () async {
+                              hide?.cancel();
+                              arm(false);
+                              await owner.playbackMenu(ctx);
+                              if (mounted) {
+                                arm(autoPip);
+                                reveal();
+                              }
+                            }),
+                          if (widget.expanded && !host.desktop)
+                            icon('画中画', Icons.picture_in_picture_alt, pip),
+                          if (widget.expanded)
+                            icon('画面比例', Icons.aspect_ratio, () {
+                              fit = switch (fit) {
+                                BoxFit.contain => BoxFit.cover,
+                                BoxFit.cover => BoxFit.fill,
+                                _ => BoxFit.contain,
+                              };
+                              banner(
+                                fit == BoxFit.cover
+                                    ? '铺满裁切'
+                                    : fit == BoxFit.fill
+                                    ? '拉伸填充'
+                                    : '原始比例',
+                              );
+                              schedule();
+                            }),
+                          icon(
+                            '热点与时间跳转',
+                            owner.marks.isEmpty
+                                ? Icons.schedule
+                                : Icons.local_fire_department_rounded,
+                            () async {
+                              hide?.cancel();
+                              arm(false);
+                              await owner.jumpMenu(ctx, v);
+                              if (mounted) {
+                                arm(autoPip);
+                                reveal();
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (visible && !locked)
+                    Align(
+                      key: const ValueKey('timeline'),
+                      alignment: Alignment.bottomCenter,
+                      child: ColoredBox(
+                        color: Colors.black54,
+                        child: IconTheme(
+                          data: const IconThemeData(color: Colors.white),
+                          child: DefaultTextStyle(
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                            ),
+                            child: Row(
+                              children: [
+                                icon(
+                                  playing ? '暂停' : '播放',
+                                  playing ? Icons.pause : Icons.play_arrow,
+                                  toggle,
+                                ),
+                                Text(clockText(target ?? s.position)),
+                                const SizedBox(width: 7),
+                                Expanded(child: timeline(s, owner)),
+                                const SizedBox(width: 7),
+                                Text(clockText(s.duration)),
+                                icon(
+                                  widget.expanded ? '退出全屏' : '全屏',
+                                  widget.expanded
+                                      ? Icons.fullscreen_exit
+                                      : Icons.fullscreen,
+                                  widget.expand,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (owner.resumedAt != null &&
+                      visible &&
+                      target == null &&
+                      !locked &&
+                      !boost &&
+                      feedback.isEmpty)
+                    Positioned(
+                      left: 8,
+                      bottom: 48,
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          backgroundColor: Colors.black87,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: owner.restart,
+                        child: Text(
+                          '已续播至 ${clockText(owner.resumedAt!)}  ·  从头播放',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  if (target != null || boost || feedback.isNotEmpty)
+                    IgnorePointer(
+                      child: Align(
+                        alignment: const Alignment(0, -.85),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 6,
+                            ),
+                            child: Text(
+                              target != null
+                                  ? clockText(target!)
+                                  : boost
+                                  ? '▶▶  2.0×'
+                                  : feedback,
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          );
+        },
+      ),
+    );
+    if (!host.desktop) return view;
+    return MouseRegion(
+      onHover: (_) {
+        if (!visible) {
+          reveal();
+        } else {
+          schedule();
+        }
+      },
+      child: view,
+    );
+  }
+}
