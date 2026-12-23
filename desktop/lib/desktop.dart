@@ -140,6 +140,7 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
       const Duration(milliseconds: 500),
       onTimeout: () {},
     );
+    web.dispose();
     await store.flushed;
     if (Platform.isLinux) {
       await const MethodChannel('veil/desktop').invokeMethod<void>('quit');
@@ -178,6 +179,7 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   String? userAgent(String url) => web.agent(url);
   @override
   Future<bool> verify(String url) async {
+    if (web.busy) return false;
     if (!await web.open(url, player: false)) {
       await browser(url);
       return false;

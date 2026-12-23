@@ -6,16 +6,29 @@ import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/services.dart';
 import 'package:veil/catalog.dart';
 
+import 'windows_session.dart';
+
 /// A visible, explicitly opened first-party session. Browser data stays in
 /// the OS web view. Only the matching HTTPS site may use session headers.
 class WebSession {
   WebSession(this.directory);
   final Directory directory;
+  String get _folder => '${directory.path}\\WebView2';
+  WindowsSession? _missav;
+  Future<Catalog> load(String url) {
+    final session = _missav;
+    if (session != null && session.handles(url)) return session.read(url);
+    return fetchPage(url);
+  }
+
+  void dispose() => _missav?.dispose();
+
   final _agents = <String, String>{};
   final _windowsCookies = <String, String>{};
   static const _session = MethodChannel('veil/desktop');
   Map<String, String>? media;
   bool _busy = false;
+  bool get busy => _busy;
 
   String? agent(String url) => _agents[Uri.parse(url).origin];
   Future<String?> cookies(String url) async {
@@ -42,10 +55,19 @@ class WebSession {
     Timer? poll;
     try {
       if (!await WebviewWindow.isWebviewAvailable()) return false;
+      final windowsMissav = Platform.isWindows && site == 1;
+      if (windowsMissav) {
+        final session = _missav ??= WindowsSession(_folder);
+        if (!player) {
+          await session.verify(url);
+          return true;
+        }
+        await session.prepare();
+      }
       final view = await WebviewWindow.create(
         configuration: CreateConfiguration(
           title: player ? 'Veil · 站点播放 · 关闭窗口返回' : 'Veil · 完成登录或验证后关闭窗口',
-          userDataFolderWindows: '${directory.path}\\WebView2',
+          userDataFolderWindows: _folder,
           denyCameraAndMicrophone: true,
           windowWidth: 960,
           titleBarHeight: 0,
@@ -69,7 +91,7 @@ class WebSession {
           final ua = data['agent'] as String;
           if (ua.contains(RegExp(r'[\r\n]'))) return;
           _agents[current.origin] = ua;
-          if (Platform.isWindows) {
+          if (Platform.isWindows && !windowsMissav) {
             // WebView2 exposes the store only while its window is alive.
             final list = await view.getAllCookies();
             _windowsCookies[current.origin] = list

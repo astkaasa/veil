@@ -35,7 +35,10 @@ class IncomingLinks extends ChangeNotifier {
 final incomingLinks = IncomingLinks();
 Future<void> main() => startVeil(AndroidPlatform());
 
-Future<void> startVeil(VeilPlatform platform) async {
+Future<void> startVeil(
+  VeilPlatform platform, {
+  Future<Catalog> Function(String) loader = fetchPage,
+}) async {
   WidgetsFlutterBinding.ensureInitialized();
   host = platform;
   final data = await host.initialize();
@@ -51,7 +54,8 @@ Future<void> startVeil(VeilPlatform platform) async {
   runApp(
     ValueListenableBuilder<int>(
       valueListenable: settingsVersion,
-      builder: (_, __, ___) => Veil(data['url'] ?? homes[data['site'] ?? 0]),
+      builder: (_, __, ___) =>
+          Veil(data['url'] ?? homes[data['site'] ?? 0], loader: loader),
     ),
   );
 }

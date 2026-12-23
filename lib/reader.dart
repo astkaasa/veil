@@ -558,9 +558,15 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     suspend();
     final address = url;
     final completed = await host.verify(address);
-    if (mounted && completed && address == url) {
-      catalogs.clear();
-      await load(address, refresh: true);
+    if (!mounted || address != url) return;
+    if (!completed) {
+      if (host.desktop) notify('请在应用内的验证窗口完成操作，外部浏览器的验证不会同步');
+      return;
+    }
+    catalogs.clear();
+    await load(address, refresh: true);
+    if (mounted && host.desktop && page?.verify == true) {
+      notify('站点仍要求验证，请等窗口显示站点内容后再关闭');
     }
   }
 
