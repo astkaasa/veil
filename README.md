@@ -1,4 +1,4 @@
-# Veil 桌面端 3.1.2
+# Veil 桌面端 3.1.3
 
 Windows、macOS 和 Linux 共用 Flutter 界面及会话管理。应用入口在 `desktop/lib/main.dart`，应用版本见 `desktop/pubspec.yaml`。根目录的 `lib` 是共享依赖。此仓库不包含 Android 工程。
 
@@ -8,9 +8,9 @@ Windows、macOS 和 Linux 共用 Flutter 界面及会话管理。应用入口在
 
 | 系统 | 命令 | 产物 |
 | --- | --- | --- |
-| Windows x64 | `.\build.cmd` | `Veil-3.1.2-windows-x64.zip` |
-| macOS | `bash build.command` | `Veil-3.1.2-macOS-*.dmg` 和 SHA-256 文件 |
-| Debian / Ubuntu | `bash build-linux.sh` | `build/Veil-3.1.2-*.deb` |
+| Windows x64 | `.\build.cmd` | `Veil-3.1.3-windows-x64.zip` |
+| macOS | `bash build.command` | `Veil-3.1.3-macOS-*.dmg` 和 SHA-256 文件 |
+| Debian / Ubuntu | `bash build-linux.sh` | `build/Veil-3.1.3-*.deb` |
 
 - Windows 需要 Visual Studio 2022 的「使用 C++ 的桌面开发」及 Windows SDK。启用开发人员模式以创建插件符号链接。解压时保留所有 DLL 和 data 文件夹，运行 veil.exe。请安装 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 运行库。
 - macOS 目标版本为 12 或更高。安装完整 Xcode 和 CocoaPods。脚本验证二进制架构和镜像，采用本地签名，未做 Developer ID 分发签名或公证。

@@ -91,31 +91,48 @@ class WebSession {
       view.setOnUrlRequestCallback((s) => _site(s) == site);
       view.launch(url);
       if (player && site == 1) {
-        bool checking = false;
-        poll = Timer.periodic(const Duration(milliseconds: 900), (_) async {
-          if (checking || view.isNavigating.value) return;
-          checking = true;
+        Future<void>? pending;
+        Future<void> observe() async {
           try {
-            final raw = await view.evaluateJavaScript(_snapshot);
-            if (raw == null || _visible != view) return;
-            final data = _decode(raw);
-            final current = Uri.parse(data['page']);
-            final start = Uri.parse(url);
-            final ua = data['agent'] as String;
-            if (current.origin == start.origin &&
-                current.path == start.path &&
-                !ua.contains(RegExp(r'[\r\n]')) &&
-                data['stream'] is String) {
-              media = {'agent': ua, 'url': data['stream']};
+            final info = await _stream(view, url);
+            if (_visible == view && info != null) {
+              media = info;
+              poll?.cancel();
             }
           } catch (_) {
-            // The player can navigate or close while the snapshot is pending.
-          } finally {
-            checking = false;
+            // A navigation or close can end a script evaluation.
           }
-        });
+        }
+
+        void check() {
+          if (media != null ||
+              pending != null ||
+              view.isNavigating.value ||
+              _visible != view) {
+            return;
+          }
+          pending = observe().whenComplete(() => pending = null);
+        }
+
+        view.isNavigating.addListener(check);
+        poll = Timer.periodic(
+          const Duration(milliseconds: 250),
+          (_) => check(),
+        );
+        check();
+        try {
+          await view.onClose;
+        } finally {
+          poll.cancel();
+          view.isNavigating.removeListener(check);
+        }
+        await pending?.timeout(
+          const Duration(milliseconds: 350),
+          onTimeout: () {},
+        );
+      } else {
+        await view.onClose;
       }
-      await view.onClose;
       if (_disposed) return false;
       _sites.add(site);
       if (!privateMode) _pending.add(site);
@@ -129,12 +146,73 @@ class WebSession {
     }
   }
 
-  Future<Catalog> load(String url) {
+  Future<Map<String, String>?> _stream(Webview? view, String url) async {
+    final raw =
+        await (view != null
+                ? view.evaluateJavaScript(_snapshot)
+                : _channel.invokeMethod<String>('readPage', _snapshot))
+            .timeout(const Duration(seconds: 1));
+    if (raw == null || raw.isEmpty || raw == 'null') return null;
+    final data = _decode(raw);
+    final current = Uri.tryParse(data['page'] as String? ?? '');
+    final candidate = data['stream'];
+    final agent = data['agent'];
+    if (current == null ||
+        siteOf(current) != 1 ||
+        !listEquals(missavParts(current), missavParts(Uri.parse(url))) ||
+        candidate is! String ||
+        agent is! String ||
+        agent.contains(RegExp(r'[\r\n]')))
+      return null;
+    final uri = Uri.tryParse(candidate);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.userInfo.isNotEmpty ||
+        uri.port != 443 ||
+        !uri.path.toLowerCase().endsWith('.m3u8') ||
+        RegExp(
+          'preview|trailer|/ads/',
+          caseSensitive: false,
+        ).hasMatch(uri.path) ||
+        (siteOf(uri) != 1 &&
+            uri.host != 'surrit.com' &&
+            !uri.host.endsWith('.surrit.com')))
+      return null;
+    return {'url': candidate, 'agent': agent};
+  }
+
+  Future<Catalog> load(String url) async {
     if (_disposed) throw StateError('Session closed');
-    if (!handles(url)) return fetchPage(url);
-    final request = _queue.then((_) => _read(url));
+    Catalog? fallback;
+    if (!handles(url)) {
+      final direct = await fetchPage(url);
+      if (!windows ||
+          _site(direct.url) != 1 ||
+          !direct.video ||
+          direct.verify ||
+          direct.sources.isNotEmpty)
+        return direct;
+      fallback = direct;
+      url = direct.url;
+    }
+    final request = _queue.then((_) => _read(url, fallback != null));
     _queue = request.then<void>((_) {}, onError: (Object _) {});
-    return request;
+    try {
+      final page = await request;
+      if (fallback != null &&
+          !page.verify &&
+          (!page.video ||
+              !listEquals(
+                missavParts(Uri.parse(page.url)),
+                missavParts(Uri.parse(url)),
+              ))) {
+        return fallback;
+      }
+      return page;
+    } catch (_) {
+      if (fallback != null) return fallback;
+      rethrow;
+    }
   }
 
   static Map _decode(String raw) {
@@ -142,8 +220,9 @@ class WebSession {
     return (value is String ? jsonDecode(value) : value) as Map;
   }
 
-  Future<Catalog> _read(String url) async {
-    if (!handles(url)) throw StateError('Session closed');
+  Future<Catalog> _read(String url, bool publicDetail) async {
+    if (_disposed || (!handles(url) && !publicDetail))
+      throw StateError('Session closed');
     final site = _site(url);
     await _prepare();
     final view = windows ? await _window() : null;
@@ -173,6 +252,23 @@ class WebSession {
         if (html.length > 10 * 1024 * 1024) throw const FormatException();
         final page = await compute(decodePage, (address, html));
         if (page.verify) return Catalog(url, '')..verify = true;
+        if (site == 1 && page.video && page.sources.isEmpty) {
+          // Allow a late, already requested main playlist. Never start playback
+          // or interact with login/verification controls on the user's behalf.
+          final wait = Stopwatch()..start();
+          while (!_disposed && wait.elapsedMilliseconds < 2500) {
+            try {
+              final info = await _stream(view, address);
+              if (info != null) {
+                page.sources['自动'] = info['url']!;
+                break;
+              }
+            } catch (_) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+        }
         if ((page.video || page.entries.isNotEmpty) &&
             _pending.remove(site) &&
             !privateMode) {
@@ -218,9 +314,10 @@ class WebSession {
   })()''';
 
   static const _snapshot = r'''(()=>{
-    const video=document.querySelector('video.player,video#video,main video:not(.preview)');
-    const stream=video && video.currentTime>0 ?
-      [video.currentSrc,...performance.getEntriesByType('resource').map(r=>r.name)]
+    const video=document.querySelector('video.player,video#video,#player video,main video:not(.preview)');
+    const stream=video && !video.closest('.thumbnail,.video-card,.ads,.preview') &&
+      (video.currentTime>0 || video.currentSrc || video.src) ?
+      [video.currentSrc,video.src,...performance.getEntriesByType('resource').map(r=>r.name)]
         .filter(s=>/\.m3u8(?:\?|$)/i.test(s)&&!/preview|trailer|\/ads\//i.test(s))
         .sort((a,b)=>Number(/\/(master|playlist)\.m3u8/i.test(b))-Number(/\/(master|playlist)\.m3u8/i.test(a)))[0] : null;
     return JSON.stringify({page:location.href,agent:navigator.userAgent,stream});

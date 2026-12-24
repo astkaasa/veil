@@ -718,7 +718,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final back = Navigator.canPop(context);
+    // Modal sheets change the navigator stack, not the identity of this page.
+    final back = ModalRoute.of(context)?.isFirst == false;
     final b = bookmark;
     return DesktopButtons(
       onForward: forward,
@@ -1066,6 +1067,14 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                                           : '重试原生播放',
                                     ),
                                   ),
+                                if (host.desktop && site == 1)
+                                  TextButton(
+                                    onPressed: () => load(url, refresh: true),
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    child: const Text('重试原生播放'),
+                                  ),
                                 TextButton(
                                   style: TextButton.styleFrom(
                                     backgroundColor: Colors.black54,
@@ -1074,6 +1083,14 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                                   onPressed: sitePlayer,
                                   child: const Text('使用站点播放器'),
                                 ),
+                                if (host.desktop && site == 1)
+                                  TextButton(
+                                    onPressed: () => host.browser(url),
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    child: const Text('在浏览器打开'),
+                                  ),
                               ],
                             ),
                           ),
