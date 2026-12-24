@@ -2,3 +2,6 @@
 .flutter-plugins*
 build/
 *.zip
+*.dmg
+*.dmg.sha256
+*.deb

@@ -37,11 +37,11 @@ void main() {
     await settings.writeAsString('[]');
     await expectLater(SettingsStore(settings).read(), throwsFormatException);
   });
-  test('unknown sites and fresh sessions cannot request cookies', () async {
+  test('unknown sites and fresh sessions do not use the browser', () async {
     final web = WebSession(dir);
     expect(await web.open('https://other.invalid/', player: false), isFalse);
-    expect(await web.cookies('https://www.pornhub.com/'), isNull);
-    expect(await web.cookies('https://missav.ws.other.invalid/'), isNull);
+    expect(web.handles('https://www.pornhub.com/'), isFalse);
+    expect(web.handles('https://missav.ws.other.invalid/'), isFalse);
     expect(web.media, isNull);
   });
 }

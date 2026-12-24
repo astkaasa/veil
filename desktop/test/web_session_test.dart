@@ -1,0 +1,187 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:veil/prefs.dart' show prefs;
+
+import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:veil_desktop/web_session.dart';
+
+class FakeBrowser extends Fake implements Webview {
+  FakeBrowser(this.config, this.response);
+  final CreateConfiguration config;
+  final Map<String, dynamic> response;
+  final done = Completer<void>();
+  String? requested;
+  OnUrlRequestCallback? allowed;
+  @override
+  Future<void> get onClose => done.future;
+  @override
+  void setOnUrlRequestCallback(OnUrlRequestCallback? callback) =>
+      allowed = callback;
+  @override
+  void launch(String url, {bool triggerOnUrlRequestEvent = true}) {
+    expect(allowed!(url), isTrue);
+    expect(allowed!('https://missav.ws.other.invalid/'), isFalse);
+    requested = url;
+    if (!config.openHidden) close();
+  }
+
+  @override
+  void close() => done.complete();
+  @override
+  Future<String?> evaluateJavaScript(String script) async =>
+      jsonEncode({'url': requested, ...response});
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const url = 'https://missav.ws/cn';
+  const html =
+      '<title>Test</title><div class="thumbnail"><a href="/cn/sample-001" title="Sample"></a></div>';
+  late WebSession session;
+  late List<FakeBrowser> views;
+  late Map<String, dynamic> response;
+  setUp(() {
+    views = [];
+    response = {'html': html, 'agent': 'WebView2'};
+    session = WebSession(
+      Directory('test-profile'),
+      windows: true,
+      create: ({CreateConfiguration? configuration}) async {
+        final view = FakeBrowser(configuration!, response);
+        views.add(view);
+        return view;
+      },
+    );
+  });
+  tearDown(() => session.dispose());
+
+  test(
+    'immediate manual close retains the same profile, including on search and paging',
+    () async {
+      expect(session.handles(url), isFalse);
+      await session.open(url, player: false);
+      expect(views[1].done.isCompleted, isTrue);
+      expect(views.first.requested, isNull);
+      expect(views.first.done.isCompleted, isFalse);
+      final pages = await Future.wait([
+        session.load(url),
+        session.load('$url/search/test?page=2'),
+      ]);
+      for (final p in pages) {
+        expect(p.entries.single.title, 'Sample');
+        expect(p.persist, isFalse);
+        expect(p.agent, 'WebView2');
+      }
+      expect(views.map((v) => v.config.userDataFolderWindows).toSet(), {
+        r'test-profile\WebView2',
+      });
+      expect(views.skip(2).every((v) => v.done.isCompleted), isTrue);
+      session.dispose();
+      expect(views.first.done.isCompleted, isTrue);
+    },
+  );
+
+  test(
+    'another challenge prompts for manual verification without exporting browser cookies',
+    () async {
+      await session.open(url, player: false);
+      response = {'verify': true};
+      expect((await session.load(url)).verify, isTrue);
+      await session.open(url, player: false);
+      response = {
+        'url': 'https://missav.ai/cn',
+        'html': html,
+        'agent': 'WebView2',
+      };
+      expect((await session.load(url)).url, 'https://missav.ai/cn');
+      expect(views.length, 5);
+    },
+  );
+
+  test(
+    'reject unrelated URLs and recover the queue after an unexpected redirect',
+    () async {
+      await session.open(url, player: false);
+      for (final link in [
+        'http://missav.ws',
+        'https://missav.com.evil.test',
+        'https://www.pornhub.com',
+      ]) {
+        expect(session.handles(link), isFalse);
+      }
+      response = {'url': 'https://other.invalid', 'html': html};
+      await expectLater(session.load(url), throwsFormatException);
+      response = {'html': html, 'agent': 'WebView2'};
+      expect((await session.load(url)).entries, isNotEmpty);
+    },
+  );
+
+  test(
+    'WebKit uses a single page at a time and retains only a usable site',
+    () async {
+      const channel = MethodChannel('veil/desktop');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final remembered = <int>[];
+      final ops = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        ops.add(call.method);
+        if (call.method == 'readPage') return jsonEncode(response);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        prefs.clear();
+      });
+      session = WebSession(
+        Directory('profile'),
+        windows: false,
+        remember: remembered.add,
+        create: ({CreateConfiguration? configuration}) async =>
+            FakeBrowser(configuration!, response),
+      );
+      await session.open(url, player: false);
+      response = {'url': url, 'verify': true};
+      expect((await session.load(url)).verify, isTrue);
+      expect(remembered, isEmpty);
+      response = {
+        'url': 'https://missav.ai/cn',
+        'html': html,
+        'agent': 'WebKit',
+      };
+      final pages = await Future.wait([session.load(url), session.load(url)]);
+      expect(pages.last.entries.single.title, 'Sample');
+      expect(remembered, [1]);
+      expect(ops, [
+        for (int i = 0; i < 3; i++) ...['openPage', 'readPage', 'closePage'],
+      ]);
+      expect(session.handles('https://www.pornhub.com'), isFalse);
+      prefs['private'] = true;
+      await session.open(url, player: false);
+      await session.load(url);
+      expect(remembered, [1]);
+      session.dispose();
+    },
+  );
+
+  test('restart restores browser routing only for selected sites', () async {
+    session = WebSession(
+      Directory('profile'),
+      windows: true,
+      restored: [1, -1, 2],
+      create: ({CreateConfiguration? configuration}) async {
+        final view = FakeBrowser(configuration!, response);
+        views.add(view);
+        return view;
+      },
+    );
+    expect(session.handles('https://www.pornhub.com'), isFalse);
+    expect(session.handles('https://other.invalid'), isFalse);
+    expect(session.handles('https://missav.ai/cn'), isTrue);
+    expect((await session.load(url)).entries.single.title, 'Sample');
+    expect(views.every((v) => v.config.openHidden), isTrue);
+  });
+}

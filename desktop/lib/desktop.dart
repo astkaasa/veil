@@ -80,7 +80,14 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
         '${store.file.path}.invalid-${DateTime.now().millisecondsSinceEpoch}',
       );
     }
-    web = WebSession(dir);
+    web = WebSession(
+      dir,
+      restored: [
+        for (final i in [0, 1])
+          if (store.values['browserSite$i'] == true) i,
+      ],
+      remember: (i) => unawaited(store.set('browserSite$i', true)),
+    );
     await windowManager.ensureInitialized();
     await windowManager.waitUntilReadyToShow(
       const WindowOptions(title: 'Veil', minimumSize: Size(360, 420)),
@@ -174,9 +181,7 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   @override
   Future<void> fullscreen(bool enabled) => windowManager.setFullScreen(enabled);
   @override
-  Future<String?> cookies(String url) => web.cookies(url);
-  @override
-  String? userAgent(String url) => web.agent(url);
+  Future<String?> cookies(String url) async => null;
   @override
   Future<bool> verify(String url) async {
     if (web.busy) return false;

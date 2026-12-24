@@ -1,19 +1,23 @@
-# Veil 3.1.1 · Windows x64 构建
+# Veil 桌面端 3.1.2
 
-基于 80cc0dc 的 Flutter 桌面端和共享代码。已移除仅 Android 使用的本地依赖覆盖。此目录只含源码和打包脚本。
+Windows、macOS 和 Linux 共用 Flutter 界面及会话管理。应用入口在 `desktop/lib/main.dart`，应用版本见 `desktop/pubspec.yaml`。根目录的 `lib` 是共享依赖。此仓库不包含 Android 工程。
 
-## Windows 上的 MissAV 手动验证
+## 构建
 
-安装或更新 Microsoft Edge WebView2 Runtime。点击 Veil 的「登录或验证」，手动完成验证后等到站点内容出现，再关闭验证窗口。主窗口会自动重新加载当前页。搜索和翻页沿用相同的 WebView2 配置，界面由 Flutter 绘制。WebView2 可能保留站点数据，应用重启或验证过期后可能需要再次手动验证。系统默认浏览器中的验证不会同步到 Veil。
+建议使用 Flutter 3.32.8，在对应操作系统上从仓库根目录运行下列命令。各脚本均会获取依赖、运行桌面测试并编译 Release 版本。
 
-## 在 Windows 上构建
+| 系统 | 命令 | 产物 |
+| --- | --- | --- |
+| Windows x64 | `.\build.cmd` | `Veil-3.1.2-windows-x64.zip` |
+| macOS | `bash build.command` | `Veil-3.1.2-macOS-*.dmg` 和 SHA-256 文件 |
+| Debian / Ubuntu | `bash build-linux.sh` | `build/Veil-3.1.2-*.deb` |
 
-1. 安装 Git、Flutter 3.32.8、Visual Studio 2022，勾选「使用 C++ 的桌面开发」及 Windows SDK。把 Flutter 的 bin 目录加入 PATH，启用 Windows 开发人员模式以便创建插件符号链接。
-2. 完整解压到短路径，例如 C:\VeilBuild。联网双击 build.cmd。脚本启用 Flutter Windows 桌面支持、获取依赖、执行测试和 Release 编译，并检查核心文件。
-3. 构建成功后，根目录会出现 Veil-3.1.1-windows-x64.zip。解压到单独目录，保留 data 和所有 DLL，运行 veil.exe。目标电脑可能需要 Microsoft Visual C++ 2015–2022 x64 运行库以及 Edge WebView2 Runtime。
+- Windows 需要 Visual Studio 2022 的「使用 C++ 的桌面开发」及 Windows SDK。启用开发人员模式以创建插件符号链接。解压时保留所有 DLL 和 data 文件夹，运行 veil.exe。请安装 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 运行库。
+- macOS 目标版本为 12 或更高。安装完整 Xcode 和 CocoaPods。脚本验证二进制架构和镜像，采用本地签名，未做 Developer ID 分发签名或公证。
+- Linux 需要 clang、cmake、ninja-build、pkg-config、libgtk-3-dev、libmpv-dev、libepoxy-dev、libwebkit2gtk-4.1-dev（WebKitGTK 2.40 或更新版本）及 dpkg-deb。
 
-## 使用 GitHub Actions 构建
+## 会话回归检查
 
-在空的私有仓库中提交本目录下的 .github、build.cmd、pubspec.yaml、lib 和 desktop，确保 .github/workflows/windows.yml 位于仓库根目录对应路径。推送会触发 Windows 任务，使用账户的 Actions 额度。任务通过后，进入 Actions 下的 Windows x64 运行记录，在 Artifacts 下载 Veil-Windows-x64。解开外层压缩包即可得到发行 ZIP，产物保留 3 天。
+两站分别测试。打开「更多 → 登录或手动验证」，在应用内站点窗口操作，等站点内容出现后关窗。检查原页自动刷新、搜索、筛选、翻页和详情。重启应用，检查有效的持久会话能否继续使用。验证过期时需再次手动操作。
 
-脚本不会上传本机设置或浏览记录。发布包未做代码签名。
+Windows 使用 WebView2，macOS 使用 WKWebView，Linux 使用 WebKitGTK。浏览器管理站点数据。登录与人机验证相互独立。外部浏览器的登录不会同步，清除应用列表缓存也不会退出站点账号。
