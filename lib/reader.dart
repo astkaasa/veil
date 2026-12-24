@@ -402,6 +402,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       setState(() {
         if (editing) local = Set.of(applyLocal);
         page = data;
+        sourceError = data.sourceIssue;
         loaded = data.fetched;
         url = data.url;
         busy = refreshing = changing = false;
@@ -585,7 +586,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
               SwitchListTile(
                 value: autoplay,
                 title: const Text('自动预览'),
-                subtitle: const Text('停止滑动后播放一个预览片段'),
+                subtitle: Text(host.desktop ? '鼠标悬停在封面时播放预览' : '停止滑动后播放一个预览片段'),
                 onChanged: (v) => Navigator.pop(ctx, 'preview'),
               ),
               SwitchListTile(
@@ -980,10 +981,15 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     final ticket = requestId;
     setState(() => sourceError = null);
     final info = await host.sitePlayer(url);
-    if (!mounted ||
-        ticket != requestId ||
-        page != p ||
-        !acceptStream(p, info)) {
+    if (!mounted || ticket != requestId || page != p) return;
+    if (!acceptStream(p, info)) {
+      if (host.desktop && site == 1) {
+        setState(() => sourceError = 'missing');
+        if (p.sources.isNotEmpty)
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('未检测到可切换的原生视频源')));
+      }
       return;
     }
     final current = movie.currentState;
@@ -996,7 +1002,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
   String get sourceStatus => switch (sourceError) {
     'verify' => '请先完成站点验证',
     'network' => '页面加载失败，请检查网络',
-    'engine' => '请检查 Android 系统 WebView',
+    'missing' => '未检测到正片源，请先在站点播放器中播放',
+    'engine' => host.desktop ? '站点窗口加载失败，请重试或在浏览器打开' : '请检查 Android 系统 WebView',
     _ => host.desktop ? '在站点播放后关闭窗口，将尝试切换原生播放' : '可在站点播放后点「切换原生播放」',
   };
   Widget content(Catalog p, bool back) {
@@ -1026,7 +1033,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (site == 1 && sourceError != null)
+                                if (site == 1 &&
+                                    (host.desktop || sourceError != null))
                                   ColoredBox(
                                     color: Colors.black54,
                                     child: Text(

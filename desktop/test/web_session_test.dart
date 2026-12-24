@@ -1,3 +1,4 @@
+import 'package:veil/catalog.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,7 +12,7 @@ import 'package:veil_desktop/web_session.dart';
 class FakeBrowser extends Fake implements Webview {
   FakeBrowser(this.config, this.response);
   final CreateConfiguration config;
-  final Map<String, dynamic> response;
+  final Map<String, dynamic> Function() response;
   final done = Completer<void>();
   String? requested;
   OnUrlRequestCallback? allowed;
@@ -32,7 +33,7 @@ class FakeBrowser extends Fake implements Webview {
   void close() => done.complete();
   @override
   Future<String?> evaluateJavaScript(String script) async =>
-      jsonEncode({'url': requested, ...response});
+      jsonEncode({'url': requested, ...response()});
 }
 
 void main() {
@@ -50,13 +51,30 @@ void main() {
       Directory('test-profile'),
       windows: true,
       create: ({CreateConfiguration? configuration}) async {
-        final view = FakeBrowser(configuration!, response);
+        final view = FakeBrowser(configuration!, () => response);
         views.add(view);
         return view;
       },
     );
   });
   tearDown(() => session.dispose());
+
+  test('challenge markup prompts manual verification, not an empty list', () {
+    final page = decodePage((
+      url,
+      '<form action="/cdn-cgi/challenge-platform/test"></form>',
+    ));
+    expect(page.verify, isTrue);
+  });
+
+  test('a lost profile window does not discard site routing', () async {
+    await session.open(url, player: false);
+    views.first.close();
+    await Future<void>.delayed(Duration.zero);
+    expect(session.handles(url), isTrue);
+    expect((await session.load(url)).entries.single.title, 'Sample');
+    expect(views.length, 3);
+  });
 
   test(
     'immediate manual close retains the same profile, including on search and paging',
@@ -78,7 +96,8 @@ void main() {
       expect(views.map((v) => v.config.userDataFolderWindows).toSet(), {
         r'test-profile\WebView2',
       });
-      expect(views.skip(2).every((v) => v.done.isCompleted), isTrue);
+      expect(views.length, 2);
+      expect(views.first.requested, endsWith("page=2"));
       session.dispose();
       expect(views.first.done.isCompleted, isTrue);
     },
@@ -97,7 +116,7 @@ void main() {
         'agent': 'WebView2',
       };
       expect((await session.load(url)).url, 'https://missav.ai/cn');
-      expect(views.length, 5);
+      expect(views.length, 3);
     },
   );
 
@@ -128,6 +147,7 @@ void main() {
       final remembered = <int>[];
       final ops = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == "showSite") return null;
         ops.add(call.method);
         if (call.method == 'readPage') return jsonEncode(response);
         return null;
@@ -141,7 +161,7 @@ void main() {
         windows: false,
         remember: remembered.add,
         create: ({CreateConfiguration? configuration}) async =>
-            FakeBrowser(configuration!, response),
+            FakeBrowser(configuration!, () => response),
       );
       await session.open(url, player: false);
       response = {'url': url, 'verify': true};
@@ -173,7 +193,7 @@ void main() {
       windows: true,
       restored: [1, -1, 2],
       create: ({CreateConfiguration? configuration}) async {
-        final view = FakeBrowser(configuration!, response);
+        final view = FakeBrowser(configuration!, () => response);
         views.add(view);
         return view;
       },
@@ -184,4 +204,46 @@ void main() {
     expect((await session.load(url)).entries.single.title, 'Sample');
     expect(views.every((v) => v.config.openHidden), isTrue);
   });
+
+  test(
+    'WebKit retries a public detail after a transient script failure and clears routing',
+    () async {
+      const channel = MethodChannel('veil/desktop');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      int samples = 0;
+      final calls = <String>[];
+      const detail = 'https://missav.ws/cn/test-123';
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method != 'readPage') return null;
+        if ((call.arguments as String).contains('outerHTML'))
+          return jsonEncode({
+            'url': detail,
+            'agent': 'test',
+            'html': '<video class="player" src="blob:test"></video>',
+          });
+        if (++samples == 1) throw PlatformException(code: 'temporary');
+        return jsonEncode({
+          'page': detail,
+          'agent': 'test',
+          'stream': 'https://surrit.com/test/master.m3u8',
+        });
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      session = WebSession(
+        Directory('profile'),
+        windows: false,
+        fetch: (u) async => Catalog(u, 'test')..video = true,
+      );
+      final result = await session.load(detail);
+      expect(result.sources['自动'], 'https://surrit.com/test/master.m3u8');
+      expect(samples, 2);
+      await session.open(url, player: false);
+      expect(session.handles(url), isTrue);
+      await session.clear();
+      expect(session.handles(url), isFalse);
+      expect(calls.last, 'clearSite');
+    },
+  );
 }

@@ -2,7 +2,19 @@ import Cocoa
 import WebKit
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow, WKNavigationDelegate {
+class MainFlutterWindow: NSWindow, WKNavigationDelegate, NSWindowDelegate {
+  private var panel: NSWindow?
+  private var visibleSite: Int?
+  private var finish: FlutterResult?
+
+  func windowWillClose(_ notification: Notification) {
+    guard let window = notification.object as? NSWindow, window === panel else { return }
+    (window.contentView as? WKWebView)?.stopLoading()
+    panel = nil
+    visibleSite = nil
+    finish?(nil)
+    finish = nil
+  }
   private var page: WKWebView?
   private var site: Int?
 
@@ -17,14 +29,19 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    let allowed = webView === page && action.targetFrame != nil &&
-      (action.targetFrame?.isMainFrame == false || siteOf(action.request.url) == site)
+    let target = webView === page ? site : (webView === panel?.contentView ? visibleSite : nil)
+    let url = action.request.url
+    let challenge = url?.scheme == "https" && url?.host == "challenges.cloudflare.com" &&
+      url?.user == nil && url?.password == nil && (url?.port ?? 443) == 443
+    let allowed = target != nil && action.targetFrame != nil &&
+      (action.targetFrame?.isMainFrame == false || siteOf(url) == target || challenge)
     decisionHandler(allowed ? .allow : .cancel)
   }
 
   private func closePage() {
     page?.stopLoading()
     page?.navigationDelegate = nil
+    page?.removeFromSuperview()
     page = nil
     site = nil
   }
@@ -39,6 +56,36 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate {
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(nil); return }
       switch call.method {
+      case "showSite":
+        guard self.panel == nil, let args = call.arguments as? [String], args.count == 2,
+              let url = URL(string: args[0]), let site = self.siteOf(url) else {
+          result(FlutterError(code: "site", message: "Invalid or busy", details: nil))
+          return
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
+                              styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = WKWebView(frame: window.contentView!.bounds, configuration: WKWebViewConfiguration())
+        self.panel = window
+        self.visibleSite = site
+        self.finish = result
+        window.contentView = view
+        window.title = args[1]
+        window.delegate = self
+        view.navigationDelegate = self
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        view.load(URLRequest(url: url))
+      case "readSite":
+        guard let script = call.arguments as? String, let view = self.panel?.contentView as? WKWebView else {
+          result(nil)
+          return
+        }
+        view.evaluateJavaScript(script) { value, _ in result(value as? String) }
+      case "clearSite":
+        WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                                                modifiedSince: .distantPast) { result(nil) }
       case "openPage":
         guard let raw = call.arguments as? String, let url = URL(string: raw),
               let site = self.siteOf(url) else {
@@ -50,6 +97,8 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate {
         config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = .all
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 720), configuration: config)
+        view.setFrameOrigin(NSPoint(x: -1200, y: 0))
+        self.contentView?.addSubview(view, positioned: .below, relativeTo: nil)
         self.page = view
         self.site = site
         view.navigationDelegate = self

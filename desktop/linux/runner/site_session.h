@@ -6,6 +6,30 @@
 // the visible sign-in window. Never copy the cookie store into Dart.
 static WebKitWebView* page = nullptr;
 static int page_site = -1;
+static WebKitWebView* visible = nullptr;
+static GtkWidget* site_window = nullptr;
+static int visible_site = -1;
+
+static void site_closed(GtkWidget*, gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  visible = nullptr;
+  site_window = nullptr;
+  visible_site = -1;
+  fl_method_call_respond_success(call, nullptr, nullptr);
+}
+
+static gboolean reject_permission(WebKitWebView*, WebKitPermissionRequest* request, gpointer) {
+  webkit_permission_request_deny(request);
+  return TRUE;
+}
+
+static void cleared(GObject* source, GAsyncResult* result, gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  if (webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), result, nullptr))
+    fl_method_call_respond_success(call, nullptr, nullptr);
+  else
+    fl_method_call_respond_error(call, "storage", "Could not clear WebKit data", nullptr, nullptr);
+}
 
 static int site_for_uri(const char* raw) {
   if (!raw) return -1;
@@ -21,13 +45,15 @@ static int site_for_uri(const char* raw) {
          g_str_has_suffix(name, ".missav.com") ? 1 : -1;
 }
 
-static gboolean page_policy(WebKitWebView*, WebKitPolicyDecision* decision,
+static gboolean page_policy(WebKitWebView* view, WebKitPolicyDecision* decision,
                             WebKitPolicyDecisionType type, gpointer) {
   if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) return FALSE;
   auto* action = webkit_navigation_policy_decision_get_navigation_action(
       WEBKIT_NAVIGATION_POLICY_DECISION(decision));
-  if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
-      site_for_uri(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action))) == page_site)
+  const char* url = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+  const int site = view == visible ? visible_site : page_site;
+  if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && site >= 0 &&
+      (site_for_uri(url) == site || (url && g_str_has_prefix(url, "https://challenges.cloudflare.com/"))))
     return FALSE;
   webkit_policy_decision_ignore(decision);
   return TRUE;
@@ -45,7 +71,10 @@ static void page_ready(GObject* source, GAsyncResult* result, gpointer data) {
   g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
   g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(
       WEBKIT_WEB_VIEW(source), result, nullptr);
-  if (!value || !jsc_value_is_string(value) || source != G_OBJECT(page)) {
+  // A readSite result belongs to its method call even if the user closed
+  // the visible window while WebKit was returning the sample.
+  const bool site_read = !g_strcmp0(fl_method_call_get_name(call), "readSite");
+  if (!value || !jsc_value_is_string(value) || (!site_read && source != G_OBJECT(page))) {
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;
   }
@@ -61,8 +90,34 @@ static void site_call(FlMethodChannel*, FlMethodCall* call, gpointer) {
       fl_value_get_string(args) : nullptr;
   if (!g_strcmp0(method, "quit") || !g_strcmp0(method, "closePage")) {
     close_page();
+    if (site_window && !g_strcmp0(method, "quit")) gtk_widget_destroy(site_window);
     fl_method_call_respond_success(call, nullptr, nullptr);
     if (!g_strcmp0(method, "quit")) g_application_quit(g_application_get_default());
+  } else if (!g_strcmp0(method, "showSite") && !visible &&
+             fl_value_get_type(args) == FL_VALUE_TYPE_LIST && fl_value_get_length(args) == 2) {
+    const char* url = fl_value_get_string(fl_value_get_list_value(args, 0));
+    visible_site = site_for_uri(url);
+    if (visible_site < 0) {
+      fl_method_call_respond_error(call, "url", "Invalid site", nullptr, nullptr);
+      return;
+    }
+    site_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_default_size(GTK_WINDOW(site_window), 960, 720);
+    gtk_window_set_title(GTK_WINDOW(site_window), fl_value_get_string(fl_value_get_list_value(args, 1)));
+    visible = WEBKIT_WEB_VIEW(webkit_web_view_new());
+    gtk_container_add(GTK_CONTAINER(site_window), GTK_WIDGET(visible));
+    g_signal_connect(visible, "decide-policy", G_CALLBACK(page_policy), nullptr);
+    g_signal_connect(visible, "permission-request", G_CALLBACK(reject_permission), nullptr);
+    g_signal_connect(site_window, "destroy", G_CALLBACK(site_closed), g_object_ref(call));
+    gtk_widget_show_all(site_window);
+    webkit_web_view_load_uri(visible, url);
+  } else if (!g_strcmp0(method, "readSite") && arg && visible) {
+    webkit_web_view_evaluate_javascript(visible, arg, -1, nullptr, nullptr, nullptr,
+                                        page_ready, g_object_ref(call));
+  } else if (!g_strcmp0(method, "clearSite") && !visible && !page) {
+    auto* manager = webkit_web_context_get_website_data_manager(webkit_web_context_get_default());
+    webkit_website_data_manager_clear(manager, WEBKIT_WEBSITE_DATA_ALL, 0, nullptr,
+                                     cleared, g_object_ref(call));
   } else if (!g_strcmp0(method, "openPage") && site_for_uri(arg) >= 0) {
     close_page();
     page_site = site_for_uri(arg);

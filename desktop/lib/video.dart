@@ -32,6 +32,13 @@ class DesktopVideo extends VideoPlayerPlatform {
 
   _Video? _find(String url) =>
       _videos.values.where((v) => v.url == url).lastOrNull;
+  Stream<Duration> durations(String url) async* {
+    final player = _find(url)?.player;
+    if (player == null) return;
+    yield player.state.duration;
+    yield* player.stream.duration;
+  }
+
   List<int> heights(String url) => _find(url)?.tracks.keys.toList() ?? [];
   Future<bool> choose(String url, int height) async {
     final video = _find(url);
@@ -92,6 +99,7 @@ class _Video {
   late final VideoController controller;
   final events = StreamController<VideoEvent>();
   final _listeners = <StreamSubscription<dynamic>>[];
+  Timer? _metadata;
   bool ready = false, closed = false;
 
   Map<int, VideoTrack> get tracks => {
@@ -170,11 +178,19 @@ class _Video {
     }
   }
 
-  void _initialize() {
+  void _initialize({bool allowUnknown = false}) {
     if (ready || closed) return;
     final state = player.state;
     final width = state.videoParams.dw ?? 0, height = state.videoParams.dh ?? 0;
-    if (width <= 0 || height <= 0 || state.duration <= Duration.zero) return;
+    if (width <= 0 || height <= 0) return;
+    if (!allowUnknown && state.duration <= Duration.zero) {
+      _metadata ??= Timer(
+        const Duration(seconds: 2),
+        () => _initialize(allowUnknown: true),
+      );
+      return;
+    }
+    _metadata?.cancel();
     ready = true;
     _emit(
       VideoEvent(
@@ -196,6 +212,7 @@ class _Video {
   }
 
   Future<void> dispose() async {
+    _metadata?.cancel();
     closed = true;
     await Future.wait(_listeners.map((listener) => listener.cancel()));
     await player.dispose();

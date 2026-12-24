@@ -12,6 +12,8 @@ abstract class VeilPlatform {
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   Future<Map<String, dynamic>> initialize();
   Future<void> save(String name, Object value);
+  Future<void> clearSites() async {}
+  Stream<Duration> durations(String url) => const Stream.empty();
   Future<List<int>> heights(String url);
   Future<bool> chooseHeight(String url, int height);
   Future<String?> cookies(String url);

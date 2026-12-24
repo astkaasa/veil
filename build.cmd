@@ -8,9 +8,9 @@ call flutter test --no-pub || goto fail
 call flutter build windows --release --no-pub || goto fail
 set "out=build\windows\x64\runner\Release"
 for %%F in (veil.exe flutter_windows.dll libmpv-2.dll WebView2Loader.dll data\icudtl.dat data\app.so data\flutter_assets\FontManifest.json) do if not exist "%out%\%%F" (echo Missing %%F & goto fail)
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path '%out%\*' -DestinationPath '..\Veil-3.1.3-windows-x64.zip' -Force" || goto fail
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path '%out%\*' -DestinationPath '..\Veil-3.1.4-windows-x64.zip' -Force" || goto fail
 popd
-echo Built Veil-3.1.3-windows-x64.zip
+echo Built Veil-3.1.4-windows-x64.zip
 if not defined CI pause
 exit /b 0
 :fail

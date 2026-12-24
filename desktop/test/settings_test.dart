@@ -44,4 +44,27 @@ void main() {
     expect(web.handles('https://missav.ws.other.invalid/'), isFalse);
     expect(web.media, isNull);
   });
+
+  test('quarantine bad sections, keep unrelated settings', () async {
+    await settings.writeAsString(
+      r'''{"site":11,"history":"[]","prefs":"{\"theme\":23,\"private\":true}","queries":"{\"0\":[2]}","quality1":"720p","preview":"no"}''',
+    );
+    final store = SettingsStore(settings);
+    await store.read();
+    expect(store.values, {'quality1': '720p', 'prefs': '{"private":true}'});
+    expect(dir.listSync().length, 2);
+  });
+  test('failed writes notify once and can be retried', () async {
+    final missing = Directory('${dir.path}/missing');
+    int count = 0;
+    final store = SettingsStore(
+      File('${missing.path}/settings.json'),
+      onFailure: () => count++,
+    );
+    await store.set('site', 1);
+    expect(count, 1);
+    await missing.create();
+    await store.set('site', 1);
+    expect(await store.file.exists(), isTrue);
+  });
 }

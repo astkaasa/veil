@@ -282,6 +282,47 @@ class _OptionsState extends State<Options> {
             'private',
             '暂停观看与搜索记录、应用列表及媒体缓存。保留已有记录、手动收藏和站点验证会话，网站仍能看到访问。',
           ),
+          if (host.desktop)
+            ListTile(
+              title: const Text('清除站点会话'),
+              subtitle: const Text('退出两个站点的登录，保留本地收藏和历史'),
+              trailing: const Icon(Icons.logout),
+              onTap: () async {
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                    title: const Text('清除两个站点的会话？'),
+                    content: const Text('将删除内置浏览器的登录、验证和站点数据，下次访问可能需要重新验证。'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(c),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(c, true),
+                        child: const Text('清除'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed != true || !context.mounted) return;
+                final messenger = ScaffoldMessenger.of(context);
+                try {
+                  await host.clearSites();
+                  catalogs.clear();
+                  await catalogs.flush();
+                  if (messenger.mounted)
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('已清除站点会话，请刷新当前页面')),
+                    );
+                } catch (_) {
+                  if (messenger.mounted)
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('清除失败，请关闭站点窗口后重试')),
+                    );
+                }
+              },
+            ),
           group('本地缓存'),
           pick('封面容量', 'covers', 256, [64, 128, 256, 512, 1024], ' MB'),
           pick('预览容量', 'clips', 96, [32, 64, 96, 128, 256, 512], ' MB'),

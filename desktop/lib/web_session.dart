@@ -17,19 +17,23 @@ class WebSession {
     bool? windows,
     Iterable<int> restored = const [],
     this.remember,
+    this.visited,
+    this.fetch = fetchPage,
   }) : windows = windows ?? Platform.isWindows {
     _sites.addAll(restored.where((i) => i == 0 || i == 1));
   }
-  final void Function(int)? remember;
+  final void Function(int)? remember, visited;
+  final Future<Catalog> Function(String) fetch;
   final _pending = <int>{};
   final Directory directory;
   final bool windows;
   final Future<Webview> Function({CreateConfiguration? configuration}) create;
   static const _channel = MethodChannel('veil/desktop');
   final _sites = <int>{};
-  Webview? _anchor, _visible, _page;
+  Webview? _anchor, _visible;
+  bool _hasDocument = false;
   bool _disposed = false, _busy = false;
-  bool get busy => _busy;
+  bool get busy => _busy || _clearing;
   Map<String, String>? media;
   Future<void> _queue = Future.value();
 
@@ -63,11 +67,12 @@ class WebSession {
     if (windows && _anchor == null) {
       final anchor = await _window();
       _anchor = anchor;
+      _hasDocument = false;
       unawaited(
         anchor.onClose.then((_) {
           if (_anchor == anchor) {
             _anchor = null;
-            _sites.clear();
+            // Losing a window does not invalidate persisted browser routing.
           }
         }),
       );
@@ -76,25 +81,28 @@ class WebSession {
 
   Future<bool> open(String url, {required bool player}) async {
     final site = _site(url);
-    if (site < 0 || _busy || _disposed) return false;
+    if (site < 0 || _clearing || _busy || _disposed) return false;
     _busy = true;
     media = null;
     Timer? poll;
     try {
       await _prepare();
-      final view = await _window(
-        title: player
-            ? 'Veil · 站点播放 · 关闭窗口返回'
-            : 'Veil · 请手动验证，看到站点内容后关闭本窗口，主窗口将自动刷新',
-      );
+      final title = player ? 'Veil · 站点播放 · 关闭窗口返回' : 'Veil · 手动验证后关闭窗口返回';
+      final view = windows ? await _window(title: title) : null;
       _visible = view;
-      view.setOnUrlRequestCallback((s) => _site(s) == site);
-      view.launch(url);
+      final Future<void> closed;
+      if (view != null) {
+        view.setOnUrlRequestCallback((s) => _site(s) == site || _challenge(s));
+        view.launch(url);
+        closed = view.onClose;
+      } else {
+        closed = _channel.invokeMethod<void>('showSite', [url, title]);
+      }
       if (player && site == 1) {
         Future<void>? pending;
         Future<void> observe() async {
           try {
-            final info = await _stream(view, url);
+            final info = await _stream(view, url, visible: true);
             if (_visible == view && info != null) {
               media = info;
               poll?.cancel();
@@ -107,35 +115,36 @@ class WebSession {
         void check() {
           if (media != null ||
               pending != null ||
-              view.isNavigating.value ||
+              view?.isNavigating.value == true ||
               _visible != view) {
             return;
           }
           pending = observe().whenComplete(() => pending = null);
         }
 
-        view.isNavigating.addListener(check);
+        view?.isNavigating.addListener(check);
         poll = Timer.periodic(
           const Duration(milliseconds: 250),
           (_) => check(),
         );
         check();
         try {
-          await view.onClose;
+          await closed;
         } finally {
           poll.cancel();
-          view.isNavigating.removeListener(check);
+          view?.isNavigating.removeListener(check);
         }
-        await pending?.timeout(
-          const Duration(milliseconds: 350),
-          onTimeout: () {},
-        );
+        // _stream already bounds an in-flight sample to one second.
+        await pending;
       } else {
-        await view.onClose;
+        await closed;
       }
       if (_disposed) return false;
       _sites.add(site);
-      if (!privateMode) _pending.add(site);
+      if (!privateMode) {
+        visited?.call(site);
+        _pending.add(site);
+      }
       return true;
     } on PlatformException {
       return false;
@@ -146,11 +155,18 @@ class WebSession {
     }
   }
 
-  Future<Map<String, String>?> _stream(Webview? view, String url) async {
+  Future<Map<String, String>?> _stream(
+    Webview? view,
+    String url, {
+    bool visible = false,
+  }) async {
     final raw =
         await (view != null
-                ? view.evaluateJavaScript(_snapshot)
-                : _channel.invokeMethod<String>('readPage', _snapshot))
+                ? view.evaluateJavaScript(snapshot)
+                : _channel.invokeMethod<String>(
+                    visible ? 'readSite' : 'readPage',
+                    snapshot,
+                  ))
             .timeout(const Duration(seconds: 1));
     if (raw == null || raw.isEmpty || raw == 'null') return null;
     final data = _decode(raw);
@@ -181,17 +197,54 @@ class WebSession {
     return {'url': candidate, 'agent': agent};
   }
 
+  static bool _challenge(String raw) {
+    final uri = Uri.tryParse(raw);
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.port == 443 &&
+        uri.userInfo.isEmpty &&
+        uri.host == 'challenges.cloudflare.com';
+  }
+
+  bool _clearing = false;
+  Future<void> clear() async {
+    if (_busy || _disposed || _clearing) throw StateError('Browser busy');
+    _clearing = true;
+    try {
+      await _queue;
+      if (windows) {
+        final anchor = _anchor;
+        _anchor = null;
+        if (anchor != null) {
+          anchor.close();
+          await anchor.onClose.timeout(const Duration(seconds: 5));
+        }
+        final path = '${directory.path}\\WebView2';
+        await WebviewWindow.clearAll(userDataFolderWindows: path);
+        if (await Directory(path).exists()) throw StateError('Profile in use');
+      } else {
+        await _channel.invokeMethod<void>('clearSite');
+      }
+      media = null;
+      _sites.clear();
+      _pending.clear();
+    } finally {
+      _clearing = false;
+    }
+  }
+
   Future<Catalog> load(String url) async {
-    if (_disposed) throw StateError('Session closed');
+    if (_disposed || _clearing) throw StateError('Session closed');
     Catalog? fallback;
     if (!handles(url)) {
-      final direct = await fetchPage(url);
-      if (!windows ||
-          _site(direct.url) != 1 ||
+      final direct = await fetch(url);
+      if (_clearing || _disposed) throw StateError('Session closed');
+      if (_site(direct.url) != 1 ||
           !direct.video ||
           direct.verify ||
-          direct.sources.isNotEmpty)
+          direct.sources.isNotEmpty) {
         return direct;
+      }
       fallback = direct;
       url = direct.url;
     }
@@ -206,11 +259,11 @@ class WebSession {
                 missavParts(Uri.parse(page.url)),
                 missavParts(Uri.parse(url)),
               ))) {
-        return fallback;
+        return fallback..sourceIssue = 'missing';
       }
       return page;
     } catch (_) {
-      if (fallback != null) return fallback;
+      if (fallback != null) return fallback..sourceIssue = 'engine';
       rethrow;
     }
   }
@@ -221,15 +274,24 @@ class WebSession {
   }
 
   Future<Catalog> _read(String url, bool publicDetail) async {
-    if (_disposed || (!handles(url) && !publicDetail))
+    if (_disposed || (!handles(url) && !publicDetail)) {
       throw StateError('Session closed');
+    }
     final site = _site(url);
     await _prepare();
-    final view = windows ? await _window() : null;
-    _page = view;
+    // Reuse the Windows profile anchor. Mark the outgoing document so a
+    // slow navigation cannot return the previous page to the next reader.
+    final view = windows ? _anchor : null;
+    bool reusable = false;
     try {
       if (view != null) {
-        view.setOnUrlRequestCallback((s) => _site(s) == site);
+        view.setOnUrlRequestCallback((s) => _site(s) == site || _challenge(s));
+        if (_hasDocument) {
+          await view
+              .evaluateJavaScript('document.__veilRetired=true')
+              .timeout(const Duration(seconds: 2));
+        }
+        _hasDocument = true;
         view.launch(url);
       } else {
         await _channel.invokeMethod<void>('openPage', url);
@@ -246,27 +308,43 @@ class WebSession {
         if (raw == null || raw == 'null' || raw.isEmpty) continue;
         final data = _decode(raw);
         final address = data['url'] as String;
-        if (_site(address) != site) throw const FormatException();
-        if (data['verify'] == true) return Catalog(url, '')..verify = true;
+        final challenge = _challenge(address);
+        if (!challenge && _site(address) != site) throw const FormatException();
+        if (challenge || data['verify'] == true) {
+          reusable = true;
+          return Catalog(url, '')..verify = true;
+        }
         final html = data['html'] as String;
         if (html.length > 10 * 1024 * 1024) throw const FormatException();
         final page = await compute(decodePage, (address, html));
-        if (page.verify) return Catalog(url, '')..verify = true;
+        if (page.verify) {
+          reusable = true;
+          return Catalog(url, '')..verify = true;
+        }
         if (site == 1 && page.video && page.sources.isEmpty) {
           // Allow a late, already requested main playlist. Never start playback
           // or interact with login/verification controls on the user's behalf.
           final wait = Stopwatch()..start();
           while (!_disposed && wait.elapsedMilliseconds < 2500) {
             try {
-              final info = await _stream(view, address);
+              final remaining =
+                  const Duration(milliseconds: 2500) - wait.elapsed;
+              final info = await _stream(view, address).timeout(remaining);
               if (info != null) {
                 page.sources['自动'] = info['url']!;
                 break;
               }
             } catch (_) {
-              break;
+              // A navigation can temporarily interrupt script evaluation.
             }
-            await Future<void>.delayed(const Duration(milliseconds: 250));
+            final left = 2500 - wait.elapsedMilliseconds;
+            if (left <= 0) break;
+            await Future<void>.delayed(
+              Duration(milliseconds: left.clamp(1, 250)),
+            );
+          }
+          if (page.sources.isEmpty) {
+            page.sourceIssue = 'missing';
           }
         }
         if ((page.video || page.entries.isNotEmpty) &&
@@ -274,6 +352,7 @@ class WebSession {
             !privateMode) {
           remember?.call(site);
         }
+        reusable = true;
         return page
           ..agent = data['agent'] as String
           ..persist = false;
@@ -282,12 +361,24 @@ class WebSession {
     } finally {
       if (!_disposed) {
         if (view != null) {
-          view.close();
+          if (!reusable) {
+            if (_anchor == view) _anchor = null;
+            view.close();
+          } else {
+            try {
+              await view
+                  .evaluateJavaScript(
+                    "document.querySelectorAll('video,audio').forEach(v=>v.pause())",
+                  )
+                  .timeout(const Duration(seconds: 1));
+            } catch (_) {
+              /* Window closed. */
+            }
+          }
         } else {
           await _channel.invokeMethod<void>('closePage');
         }
       }
-      _page = null;
     }
   }
 
@@ -295,7 +386,6 @@ class WebSession {
     if (_disposed) return;
     _disposed = true;
     _visible?.close();
-    _page?.close();
     _anchor?.close();
     if (!windows && _sites.isNotEmpty) {
       unawaited(_channel.invokeMethod<void>('closePage'));
@@ -304,22 +394,28 @@ class WebSession {
   }
 
   static const _document = r'''(() => {
-    if(location.protocol !== 'https:' || document.readyState === 'loading') return null;
-    if(document.querySelector('#challenge-form,#cf-challenge-running') ||
-       /^just a moment/i.test(document.title))
+    if(document.__veilRetired || location.protocol !== 'https:' || document.readyState === 'loading') return null;
+    if(document.querySelector('#challenge-form,#cf-challenge-running,#challenge-stage,form[action*="/cdn-cgi/challenge-platform/"]') ||
+       /^(just a moment|attention required!.*cloudflare|verify you are human)/i.test(document.title.trim()))
       return JSON.stringify({url:location.href,verify:true});
     if(document.readyState !== 'complete' &&
        !document.querySelector('.thumbnail,.video-item,.video-card,#player,video[controls],.videoBox,.videoblock,.mainChannels,.modelLi')) return null;
     return JSON.stringify({url:location.href,agent:navigator.userAgent,html:document.documentElement.outerHTML});
   })()''';
 
-  static const _snapshot = r'''(()=>{
-    const video=document.querySelector('video.player,video#video,#player video,main video:not(.preview)');
-    const stream=video && !video.closest('.thumbnail,.video-card,.ads,.preview') &&
-      (video.currentTime>0 || video.currentSrc || video.src) ?
-      [video.currentSrc,video.src,...performance.getEntriesByType('resource').map(r=>r.name)]
-        .filter(s=>/\.m3u8(?:\?|$)/i.test(s)&&!/preview|trailer|\/ads\//i.test(s))
-        .sort((a,b)=>Number(/\/(master|playlist)\.m3u8/i.test(b))-Number(/\/(master|playlist)\.m3u8/i.test(a)))[0] : null;
-    return JSON.stringify({page:location.href,agent:navigator.userAgent,stream});
+  // Only accept a URL bound to this player. Resource timing is page-wide
+  // and may contain masters for recommendations or advertisements.
+  static const snapshot = r'''(()=>{
+    const eligible=v=>!v.closest('.thumbnail,.video-card,.ads,.preview,[data-preview],.related');
+    const players=[...document.querySelectorAll('video.player,video#video,#player video')].filter(eligible);
+    const videos=players.length ? players : [...document.querySelectorAll('main video')].filter(eligible);
+    if(videos.length!==1) return null;
+    const v=videos[0];
+    const hls=[v.hls,v._hls,window.hls].find(h=>h?.media===v);
+    const sources=[v.currentSrc,v.src,hls?.url,
+      ...[...v.querySelectorAll('source')].map(s=>s.src)];
+    const stream=sources.find(s=>typeof s==='string' && /\.m3u8(?:[?#]|$)/i.test(s) &&
+      !/preview|trailer|\/ads\//i.test(s));
+    return stream ? JSON.stringify({page:location.href,agent:navigator.userAgent,stream}) : null;
   })()''';
 }

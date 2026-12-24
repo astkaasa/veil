@@ -77,6 +77,8 @@ class Movie extends StatefulWidget {
 
 class MovieState extends State<Movie> with WidgetsBindingObserver {
   VideoPlayerController? video;
+  StreamSubscription<Duration>? _duration;
+  String failure = '加载失败，点此重试';
   final _presentation = ValueNotifier(0);
   Route<void>? fullRoute;
   bool entering = false, wantPlay = true, keepingAwake = false;
@@ -299,6 +301,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     screen(false);
     nativeOptions = [];
     nativeChoice = null;
+    _duration?.cancel();
     final old = video;
     old?.removeListener(playbackChanged);
     quality = choice;
@@ -329,6 +332,18 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       if (!mounted || video != v) return;
       await v.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || video != v) return;
+      if (host.desktop && v.value.duration == Duration.zero) {
+        _duration = host.durations(widget.page.sources[choice]!).listen((
+          duration,
+        ) {
+          if (mounted &&
+              video == v &&
+              duration > Duration.zero &&
+              duration != v.value.duration) {
+            v.value = v.value.copyWith(duration: duration);
+          }
+        });
+      }
       if (position > Duration.zero && position < v.value.duration) {
         await v.seekTo(position);
         if (!mounted || video != v) return;
@@ -345,7 +360,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           host.foreground) {
         await v.play();
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted || video != v) return;
       screen(false);
       if (fallback != null &&
@@ -360,6 +375,10 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         return;
       }
       update(() {
+        if (host.desktop)
+          failure = error is TimeoutException
+              ? '视频加载超时，点击刷新播放源'
+              : '视频源加载失败，点击重试或使用站点播放器';
         failed = true;
         ready = false;
       });
@@ -385,6 +404,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _duration?.cancel();
     save?.cancel();
     resumeTimer?.cancel();
     video?.removeListener(playbackChanged);
@@ -669,9 +689,9 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
                   child: TextButton(
                     onPressed:
                         widget.onRetry ?? () => load(quality, Duration.zero),
-                    child: const Text(
-                      '加载失败，点此重试',
-                      style: TextStyle(color: Colors.white),
+                    child: Text(
+                      failure,
+                      style: const TextStyle(color: Colors.white),
                     ),
                   ),
                 )

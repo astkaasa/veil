@@ -103,7 +103,7 @@ class Catalog {
   String next = '', poster = '', moreVideos = '';
   DateTime fetched = DateTime.now();
   Highlights highlights = const Highlights();
-  String? agent;
+  String? agent, sourceIssue;
   bool persist = true;
   bool video = false, verify = false;
 }
@@ -214,10 +214,13 @@ Catalog decodePage((String, String) input) {
   );
   final page = Catalog(address, title);
   if (d.querySelector(
-            '#challenge-form,#cf-challenge-running,.g-recaptcha[data-sitekey] form',
+            '#challenge-form,#cf-challenge-running,#challenge-stage,form[action*="/cdn-cgi/challenge-platform/"],.g-recaptcha[data-sitekey] form',
           ) !=
           null ||
-      title.toLowerCase().startsWith('just a moment') ||
+      RegExp(
+        r'^(just a moment|attention required!.*cloudflare|verify you are human)',
+        caseSensitive: false,
+      ).hasMatch(title) ||
       d.querySelector('#age-verification-container') != null &&
           d.querySelector('.videoBox') == null) {
     page.verify = true;

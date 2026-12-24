@@ -15,6 +15,7 @@ import 'session.dart';
 export 'reader.dart' show Reader;
 export 'session.dart';
 
+final notices = GlobalKey<ScaffoldMessengerState>();
 final nav = GlobalKey<NavigatorState>();
 
 // Keep at most one pending intent until the app is mounted and unlocked.
@@ -123,6 +124,7 @@ class Veil extends StatelessWidget {
 
     return MaterialApp(
       navigatorKey: nav,
+      scaffoldMessengerKey: notices,
       themeMode: [
         ThemeMode.system,
         ThemeMode.light,

@@ -4,7 +4,8 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:veil/main.dart' show notices;
 import 'package:path_provider/path_provider.dart';
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -15,7 +16,56 @@ import 'video.dart';
 import 'web_session.dart';
 
 class SettingsStore {
-  SettingsStore(this.file);
+  SettingsStore(this.file, {this.onFailure});
+  final VoidCallback? onFailure;
+  bool _failed = false;
+  static const choices = {
+    'theme': [0, 1, 2, 3],
+    'density': [0, 1, 2],
+    'volume': [0, 10, 25, 50, 75, 100],
+    'length': [0, 5, 10, 15, 30],
+    'covers': [64, 128, 256, 512, 1024],
+    'clips': [32, 64, 96, 128, 256, 512],
+  };
+
+  bool _valid(String key, Object? value) {
+    if (key == 'site') return value is int && (value == 0 || value == 1);
+    if (key == 'preview') return value is bool;
+    if (!{
+      'prefs',
+      'history',
+      'queries',
+      'watched',
+      'bookmarks',
+    }.contains(key)) {
+      return true;
+    }
+    if (value is! String) return false;
+    try {
+      final data = jsonDecode(value);
+      if (key == 'bookmarks') return data is List;
+      if (data is! Map<String, dynamic>) return false;
+      return switch (key) {
+        'queries' => data.values.every(
+          (v) => v is List && v.every((q) => q is String),
+        ),
+        'history' => data.entries.every(
+          (e) => e.value is int && Uri.tryParse(e.key) != null,
+        ),
+        'prefs' =>
+          choices.entries.every(
+                (e) =>
+                    !data.containsKey(e.key) ||
+                    (data[e.key] is int && e.value.contains(data[e.key])),
+              ) &&
+              (!data.containsKey('color') || data['color'] is int),
+        _ => true,
+      };
+    } on FormatException {
+      return false;
+    }
+  }
+
   final File file;
   final values = <String, dynamic>{};
   Future<void> _pending = Future.value();
@@ -25,19 +75,49 @@ class SettingsStore {
     if (!await file.exists()) return;
     final data = jsonDecode(await file.readAsString());
     if (data is! Map<String, dynamic>) throw const FormatException();
+    final bad = data.keys.where((key) => !_valid(key, data[key])).toList();
+    if (bad.isNotEmpty) {
+      try {
+        await file.copy(
+          '${file.path}.invalid-${DateTime.now().millisecondsSinceEpoch}',
+        );
+      } on FileSystemException {
+        onFailure?.call();
+      }
+      for (final key in bad) {
+        final old = data.remove(key);
+        if (old is! String) continue;
+        try {
+          final entries = jsonDecode(old);
+          if (entries is! Map<String, dynamic>) continue;
+          entries.removeWhere((k, v) => !_valid(key, jsonEncode({k: v})));
+          if (entries.isNotEmpty) data[key] = jsonEncode(entries);
+        } on FormatException {
+          // Only the damaged section is discarded.
+        }
+      }
+    }
     values.addAll(data);
+    if (bad.isNotEmpty) await _write();
   }
 
   Future<void> set(String key, Object value) {
-    if (values[key] == value) return _pending;
+    if (!_failed && values[key] == value) return _pending;
     values[key] = value;
+    return _write();
+  }
+
+  Future<void> _write() {
     return _pending = _pending
         .then((_) async {
           final tmp = File('${file.path}.tmp');
           await tmp.writeAsString(jsonEncode(values), flush: true);
           await tmp.rename(file.path);
+          _failed = false;
         })
         .catchError((Object e) {
+          if (!_failed) onFailure?.call();
+          _failed = true;
           debugPrint('Veil: unable to persist settings (${e.runtimeType})');
         });
   }
@@ -72,7 +152,14 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
     video.register();
     final dir = await getApplicationSupportDirectory();
     await dir.create(recursive: true);
-    store = SettingsStore(File('${dir.path}/settings.json'));
+    store = SettingsStore(
+      File('${dir.path}/settings.json'),
+      onFailure: () {
+        notices.currentState?.showSnackBar(
+          const SnackBar(content: Text('设置保存失败，请检查磁盘空间与写入权限')),
+        );
+      },
+    );
     try {
       await store.read();
     } on FormatException {
@@ -84,8 +171,11 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
       dir,
       restored: [
         for (final i in [0, 1])
-          if (store.values['browserSite$i'] == true) i,
+          if (store.values['browserSite$i'] == true ||
+              store.values['visitedSite$i'] == true)
+            i,
       ],
+      visited: (i) => unawaited(store.set('visitedSite$i', true)),
       remember: (i) => unawaited(store.set('browserSite$i', true)),
     );
     await windowManager.ensureInitialized();
@@ -102,7 +192,9 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
         final area =
             (screen.visiblePosition ?? Offset.zero) &
             (screen.visibleSize ?? screen.size);
-        if (area.contains(rect.topCenter + const Offset(0, 16)) &&
+        if (rect.width >= 360 &&
+            rect.height >= 420 &&
+            area.contains(rect.topCenter + const Offset(0, 16)) &&
             rect.width <= area.width &&
             rect.height <= area.height) {
           bounds = rect;
@@ -179,6 +271,17 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   Future<void> save(String name, Object value) =>
       store.set(name == 'store' ? 'bookmarks' : name, value);
   @override
+  Future<void> clearSites() async {
+    await web.clear();
+    for (final site in [0, 1]) {
+      await store.set('visitedSite$site', false);
+      await store.set('browserSite$site', false);
+    }
+  }
+
+  @override
+  Stream<Duration> durations(String url) => video.durations(url);
+  @override
   Future<void> fullscreen(bool enabled) => windowManager.setFullScreen(enabled);
   @override
   Future<String?> cookies(String url) async => null;
@@ -194,7 +297,11 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
 
   @override
   Future<Map<String, String>?> sitePlayer(String url) async {
-    if (!await web.open(url, player: true)) await browser(url);
+    if (web.busy) return null;
+    if (!await web.open(url, player: true)) {
+      await browser(url);
+      return null;
+    }
     return web.media;
   }
 

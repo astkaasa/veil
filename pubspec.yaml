@@ -1,7 +1,7 @@
 name: veil
 description: Veil mobile and desktop reader.
 publish_to: none
-version: 3.1.0+14
+version: 3.1.4+18
 environment:
   sdk: ^3.8.0
 dependencies:
