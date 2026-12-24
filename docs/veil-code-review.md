@@ -1,5 +1,113 @@
 # Veil 桌面端代码审查
 
+## 复查：3.1.4 是否修好上次的问题
+
+复查对象：`github.com/astkaasa/veil` 默认分支 `main`。  
+对照文档：下文对 3.1.3 / `d678405612ac5160e716ec94da3ff3abb45c1bc6` 的审查。  
+本次只读代码，未改源码，未开 PR，未编译或启动应用。
+
+### 当前提交与版本
+
+已重新获取并检出最新 `origin/main`。
+
+| 项 | 值 |
+| --- | --- |
+| 提交 | `bd8cbaf89fc9e224f0da99b0de61cbc0b27b6ffa` |
+| 时间 | 2026-12-24 10:34（Asia/Shanghai） |
+| 说明 | Veil 3.1.4: bind streams to the main player, unify desktop WebKit sessions and recover settings `[skip ci]` |
+| 桌面版本 | `desktop/pubspec.yaml` 为 **3.1.4+18** |
+| 根目录版本 | `pubspec.yaml` 也改为 **3.1.4+18** |
+| 相对 3.1.3 | `main` 只前进了这 1 个提交 |
+
+**结论：上次列出的问题没有全部修好。** 取样归属、关窗等待、空源重试、macOS/Linux 验证窗拦截、设置损坏恢复、清除站点会话等，代码上已经对上。HTTP 403 仍不改走浏览器、原生播放仍不带 Cookie、桌面重试仍是整页刷新、真机验证和 CI 仍缺。3.1.4 还收紧了取样：主播放器若只暴露 `blob:`、又没有绑到该 `<video>` 的 `hls.url`，就拿不到列表。
+
+3.1.3 的搜索标签修复仍在：`/agent/repos/veil/lib/reader.dart` 继续用 `ModalRoute.of(context)?.isFirst == false`。
+
+### 上次风险的复查
+
+| 编号 | 上次风险 | 结果 | 依据 |
+| --- | --- | --- | --- |
+| R1 | 放宽取样后可能拿到同页其它 m3u8 | 已修复 | `/agent/repos/veil/desktop/lib/web_session.dart` 的 `snapshot` 只接受唯一合格主播放器上的 `currentSrc`/`src`/`source`，以及 `media` 指向该元素的 `hls.url`。不再扫整页 `performance` 资源。`/agent/repos/veil/desktop/tool/check_snapshot.js` 覆盖了相关列表和未绑定的 `window.hls`。 |
+| R2 | 关窗后只等 350ms，短于 1 秒脚本超时 | 已修复 | `open()` 在关窗后改为 `await pending`，注释写明 `_stream` 自己限 1 秒。`/agent/repos/veil/desktop/test/handover_test.dart` 用延迟 550ms 的假窗口覆盖。 |
+| R3 | 2.5 秒等待一次异常就停止 | 已修复 | `_read` 的取样循环里，`catch` 只记录导航打断，随后继续等到 2.5 秒。`web_session_test.dart` 覆盖了第一次脚本失败后第二次成功。 |
+| R4 | Windows 空源回退失败被吞掉；HTTP 验证则根本不回退 | 部分修复 | 失败时 `fallback.sourceIssue` 标成 `missing` 或 `engine`，阅读器会显示对应说明。`direct.verify` 仍直接返回，HTTP 403/挑战页仍不改走 WebView。 |
+| R5 | macOS/Linux 首次空源时「重试原生播放」空转 | 已修复 | `load()` 的空源回退不再限制 `windows`。HTTP 拿到 MissAV 视频页且源为空、又未标验证时，三端都会再走本机 WebView。 |
+| R6 | 假测试让人以为三端播放已修好 | 部分修复 | 新增了延迟交接测试、脚本失败重试、设置隔离，以及可单独跑的 `check_snapshot.js`。播放用例仍用假 `Webview` 直接返回 m3u8。`build.cmd` 仍不跑 node 脚本。没有真实 MissAV / WebView2 / WKWebView。 |
+
+### 上次问题的复查
+
+| 编号 | 上次问题 | 结果 | 依据 |
+| --- | --- | --- | --- |
+| 1 | 取样可能拿到相关视频列表 | 已修复 | 同 R1。页面 URL 仍用 `missavParts` 核对。 |
+| 2 | 关窗后 350ms 可能丢掉取样 | 已修复 | 同 R2。 |
+| 3 | 等待循环一次失败就退出 | 已修复 | 同 R3。 |
+| 4 | 空源回退只在 Windows | 已修复 | 同 R5。 |
+| 5 | 桌面「重试原生播放」只是整页刷新 | 未修复 | `/agent/repos/veil/lib/reader.dart` 仍调用 `load(url, refresh: true)`。没有单独再取一次流。 |
+| 6 | 播放测试全是假窗口 | 部分修复 | 同 R6。 |
+| 7 | 未标记会话时 HTTP 403 直接当验证，重启后 Cookie 还在却走 HTTP | 部分修复 | 关窗后立刻写 `visitedSite$i`，启动时 `browserSite$i` 或 `visitedSite$i` 都会恢复浏览器路由。上次“验证后读页失败、重启丢路由”这条已对上。首次访问若 HTTP 返回 `verify`，`load()` 仍直接返回，不会先试本机浏览器配置。`cookies()` 仍为 null。 |
+| 8 | 关窗即把站点写入 `_sites`，不判断验证是否完成 | 未修复 | `open()` 仍在关窗后 `_sites.add(site)`。这与“不从关窗推断成功”的注释仍一致；立刻关窗后，后续请求改走浏览器。 |
+| 9 | Windows 验证回调可能拦住 Cloudflare 主框架跳转 | 部分修复 | 回调改为 `_site(s) == site \|\| _challenge(s)`，只额外放行 `https://challenges.cloudflare.com`。其它挑战域仍会被 Windows 插件取消。 |
+| 10 | macOS/Linux 验证窗不执行 Dart 导航回调 | 已修复 | 这两端不再用插件开验证窗。macOS `showSite` 用自己的 `WKWebView`，`decidePolicyFor` 限制主框架并放行 Cloudflare。Linux `showSite` 走 `page_policy`，同样限制站点并放行 Cloudflare 前缀。 |
+| 11 | macOS 目录 `WKWebView` 未加入窗口层次 | 部分修复 | 目录视图现在 `addSubview` 到主窗口，并放到 `x: -1200`。已在层次里，但仍在屏幕外。`mediaTypesRequiringUserActionForPlayback = .all` 未改。 |
+| 12 | Linux 目录拦截与验证窗放行不一致 | 部分修复 | 可见窗和目录页现在共用 `page_policy`。非本站、非 Cloudflare 的导航仍忽略，第三方 iframe 是否被挡仍取决于 WebKit 是否把它们算作 navigation action。 |
+| 13 | 隐藏锚点关闭后清空 `_sites` | 已修复 | 锚点关闭只把 `_anchor` 置空，注释写明不因此丢掉已保存的浏览器路由。测试 `a lost profile window does not discard site routing` 覆盖。 |
+| 14 | WebView2 缺失或运行时低于 111 时，应用内验证失败并改开系统浏览器 | 未修复 | `/agent/repos/veil/desktop/lib/desktop.dart` 的 `verify` 仍如此。Windows 窗口仍设 `denyCameraAndMicrophone: true`。 |
+| 15 | 验证识别可能漏掉非典型挑战页 | 部分修复 | `decodePage` 和 `_document` 增加了 `#challenge-stage`、`/cdn-cgi/challenge-platform/`，以及 `attention required` / `verify you are human`。自定义 MissAV 验证页仍可能漏检。 |
+| 16 | 原生播放不带 WebView Cookie | 未修复 | `cookies()` 仍返回 null。README 已写明原生播放器不导出浏览器 Cookie，受会话限制的媒体应留在站点播放器。代码缺口还在，只是改成了已知限制。 |
+| 17 | HLS 不报时长就一直转圈；错误信息不区分原因 | 部分修复 | `/agent/repos/veil/desktop/lib/video.dart` 在已有画面、时长仍为 0 时，2 秒后仍发出 `initialized`。`player.dart` 随后用 `durations` 补时长，并把超时和普通失败分成两句。没有区分 Cookie、网络和解复用。 |
+| 18 | 站点播放器没取到流时界面无说明 | 已修复 | `sitePlayer` 在桌面 MissAV 上会设 `sourceError = 'missing'`；若本来已有源，再提示「未检测到可切换的原生视频源」。空源页也会显示状态文案。 |
+| 19 | 首页搜索会推入新页面 | 未修复 | 仍是原有导航。3.1.3 只保证打开搜索面板时标题不变。 |
+| 20 | 鼠标后退键与标题栏判断分开 | 未修复 | `/agent/repos/veil/lib/adaptive.dart` 仍用 `Navigator.maybePop`。与现在的 `isFirst` 标题判断仍然一致，行为未改。 |
+| 21 | 设置写入失败只打日志 | 已修复 | 失败时通过 `notices` 提示「设置保存失败，请检查磁盘空间与写入权限」。内存里的新值仍保留，界面不会自动滚回旧值。 |
+| 22 | 嵌套字段损坏会导致启动抛错 | 已修复 | `SettingsStore.read()` 会备份原文件，丢掉坏段，并尽量保留同段里仍合法的条目。`settings_test.dart` 覆盖。`restoreSession` 本身仍假定读到的字符串可解析，依赖存储层先清洗。 |
+| 23 | 不能单独清除站点会话 | 已修复 | 偏好设置增加「清除站点会话」。Windows 删 WebView2 配置目录，macOS/Linux 清默认站点数据，并清掉 `visitedSite` / `browserSite`。列表缓存清理仍不退出账号，与 README 一致。 |
+| 24 | 桌面自动预览文案与行为不符 | 已修复 | 桌面副标题改为「鼠标悬停在封面时播放预览」。 |
+| 25 | macOS 未做 Developer ID 公证 | 未修复 | README 仍写明本地签名、未公证。 |
+| 26 | 提交跳过 CI，且 workflow 只构建 Windows | 未修复 | 3.1.4 仍带 `[skip ci]`。workflow 产物名已改成 3.1.4，仍只跑 Windows。 |
+
+上次优化建议里，验证窗拦截、空源三端回退、取样归属、关窗等待、macOS 视图入层次、Windows 复用隐藏 WebView、设置失败提示、清除会话、预览文案，都已在 3.1.4 落地或基本落地。重启后改走浏览器，只做到“开过验证窗就恢复路由”，没有在首次 HTTP 验证页上改走本机配置。CDN Cookie 仍未接入原生播放。
+
+### 3.1.4 新引入的问题
+
+1. **`/agent/repos/veil/desktop/lib/web_session.dart`（`snapshot`）**  
+   MissAV 正片经常是 `blob:`。新脚本只认主播放器自己的 m3u8，或 `video.hls` / `video._hls` / `window.hls` 且 `media` 指向该元素时的 `hls.url`。若页面用 blob 播放、又不把 HLS 实例挂到这些位置，3.1.3 还能从 resource 记录里找到的列表，现在会变成空源。README 已改口：只在手动播放后给地址时，需要先在站点播放器里播放。这降低了误播，也让自动取源更依赖站点实现。
+
+2. **`/agent/repos/veil/lib/player.dart` 与 `/agent/repos/veil/desktop/lib/video.dart`**  
+   时长仍为 0 时可以提前 `initialized`。此时 `position < duration` 不成立，续播定位会被跳过。时长后来补上后，没有再 seek 一次。
+
+3. **`/agent/repos/veil/desktop/lib/web_session.dart`（Windows `_read`）**  
+   目录读取改为复用隐藏锚点窗口，不再每页新建再关闭。这是上次建议的优化。最后一页会留在锚点里，结束时只尝试暂停音视频。暂停脚本失败时，隐藏页可能继续占着解码。下一页靠 `document.__veilRetired` 避免读到旧文档；若退休脚本失败，这次读取会关掉锚点。
+
+4. **`/agent/repos/veil/desktop/linux/runner/site_session.h`**  
+   Cloudflare 放行写成前缀 `https://challenges.cloudflare.com/`。没有路径、只有主机的地址不会匹配。macOS 和 Dart 侧按主机判断，三端不完全一样。
+
+5. **`/agent/repos/veil/desktop/macos/Runner/MainFlutterWindow.swift`（`showSite`）**  
+   可见验证窗没有像 Windows、Linux 那样拒绝摄像头和麦克风。目录读取仍要求用户操作后才播放，可见窗用默认配置。
+
+6. **`/agent/repos/veil/desktop/lib/desktop.dart`（`SettingsStore._valid`）**  
+   `history` 要求每个键都能 `Uri.tryParse`。当前 `videoKey` 生成的键可以通过。若以后写入不能被解析成 URI 的键，整段历史会被当成损坏并清洗。
+
+7. **测试仍代替不了真机。**  
+   `windows_playback_search_test.dart` 的假窗口继续直接返回固定 m3u8，不执行新的 `snapshot`。`check_snapshot.js` 不在 `build.cmd` / `build.command` 里。
+
+### 这次仍无法核实的事项
+
+环境里仍然没有用本次代码编译或启动应用，因此下面这些只根据代码判断：
+
+- 3.1.4 的 `flutter test` 是否通过。
+- MissAV 主播放器是否暴露 m3u8 或可绑定的 `hls.url`；blob 页在未手动播放时能否原生播放。
+- 收紧取样后，是否还出现播到相关视频。
+- Windows / macOS / Linux 验证时，主框架是否只跳到本站或 `challenges.cloudflare.com`。
+- 开过验证窗后重启，持久 Cookie 是否仍可用。
+- 拿到列表后，media_kit 原生播放是否因缺 Cookie 失败。
+- 清除站点会话后，重启是否确实退出登录且保留收藏。
+- 时长晚到时，进度条和续播是否正常。
+- macOS 屏幕外但仍在层次中的目录 `WKWebView` 能否稳定跑完 MissAV 脚本。
+
+---
+
+以下为 3.1.3 / `d678405` 的原审查，保留备查。其中的行号和“当前提交”描述对应那一次，不以 3.1.4 为准。
+
 审查对象：`github.com/astkaasa/veil` 默认分支 `main`。  
 对照基线：此前构建提交 `95b5199bf8394c6e31ba60cc06317b44ab0251b3`，版本 `3.1.2+16`，说明为 “Release Veil 3.1.2 desktop sources for Windows, Linux and macOS”。  
 本次只读代码，未改源码，未开 PR，未编译或启动应用。
