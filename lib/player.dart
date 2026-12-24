@@ -15,6 +15,20 @@ export 'preview.dart' show ClipPreview;
 
 part 'player_controls.dart';
 
+String playbackFailure(Object? error) {
+  final message = error.toString().toLowerCase();
+  if (error is TimeoutException || message.contains('timeout'))
+    return '视频加载超时，点击刷新播放源';
+  if (message.contains('bad_http_status') || message.contains('access_denied'))
+    return '播放源拒绝访问或已失效，点击重试或使用站点播放器';
+  if (message.contains('network')) return '网络连接失败，请检查网络后重试';
+  if (message.contains('decod') ||
+      message.contains('parsing') ||
+      message.contains('demux'))
+    return '无法解析或解码视频，请更换画质或使用站点播放器';
+  return '视频源加载失败，点击重试或使用站点播放器';
+}
+
 /// A stale Android buffering flag must never cover moving video.
 class StallIndicator extends StatefulWidget {
   const StallIndicator(this.position, {super.key});
@@ -287,6 +301,19 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     host.save('history', jsonEncode(history));
   }
 
+  Future<void> _resumeLate(
+    VideoPlayerController v,
+    Duration target,
+    bool initial,
+  ) async {
+    try {
+      await v.seekTo(target);
+      if (mounted && video == v && initial && widget.active) hintResume(target);
+    } on PlatformException {
+      // Some live streams do not support seeking.
+    }
+  }
+
   Future<void> load(
     String choice,
     Duration position, {
@@ -332,7 +359,9 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       if (!mounted || video != v) return;
       await v.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || video != v) return;
-      if (host.desktop && v.value.duration == Duration.zero) {
+      final lateDuration = v.value.duration <= Duration.zero;
+      if (lateDuration) {
+        bool pendingResume = position > Duration.zero;
         _duration = host.durations(widget.page.sources[choice]!).listen((
           duration,
         ) {
@@ -341,10 +370,20 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
               duration > Duration.zero &&
               duration != v.value.duration) {
             v.value = v.value.copyWith(duration: duration);
+            if (pendingResume) {
+              pendingResume = false;
+              if (position < duration &&
+                  v.value.position < position &&
+                  widget.active) {
+                unawaited(_resumeLate(v, position, initial));
+              }
+            }
           }
         });
       }
-      if (position > Duration.zero && position < v.value.duration) {
+      if (!lateDuration &&
+          position > Duration.zero &&
+          position < v.value.duration) {
         await v.seekTo(position);
         if (!mounted || video != v) return;
         if (initial && widget.active) hintResume(position);
@@ -375,10 +414,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         return;
       }
       update(() {
-        if (host.desktop)
-          failure = error is TimeoutException
-              ? '视频加载超时，点击刷新播放源'
-              : '视频源加载失败，点击重试或使用站点播放器';
+        failure = playbackFailure(error);
         failed = true;
         ready = false;
       });

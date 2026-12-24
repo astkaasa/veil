@@ -2,7 +2,7 @@ import Cocoa
 import WebKit
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow, WKNavigationDelegate, NSWindowDelegate {
+class MainFlutterWindow: NSWindow, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
   private var panel: NSWindow?
   private var visibleSite: Int?
   private var finish: FlutterResult?
@@ -36,6 +36,13 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate, NSWindowDelegate {
     let allowed = target != nil && action.targetFrame != nil &&
       (action.targetFrame?.isMainFrame == false || siteOf(url) == target || challenge)
     decisionHandler(allowed ? .allow : .cancel)
+  }
+
+  @available(macOS 12.0, *)
+  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+               initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+               decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+    decisionHandler(.deny)
   }
 
   private func closePage() {
@@ -73,6 +80,7 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate, NSWindowDelegate {
         window.contentView = view
         window.title = args[1]
         window.delegate = self
+        view.uiDelegate = self
         view.navigationDelegate = self
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -101,6 +109,7 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate, NSWindowDelegate {
         self.contentView?.addSubview(view, positioned: .below, relativeTo: nil)
         self.page = view
         self.site = site
+        view.uiDelegate = self
         view.navigationDelegate = self
         view.load(URLRequest(url: url))
         result(nil)

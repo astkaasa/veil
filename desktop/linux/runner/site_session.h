@@ -45,6 +45,14 @@ static int site_for_uri(const char* raw) {
          g_str_has_suffix(name, ".missav.com") ? 1 : -1;
 }
 
+static bool challenge_uri(const char* url) {
+  if (!url) return false;
+  g_autoptr(GUri) uri = g_uri_parse(url, G_URI_FLAGS_NONE, nullptr);
+  return uri && !g_strcmp0(g_uri_get_scheme(uri), "https") && !g_uri_get_userinfo(uri) &&
+         (g_uri_get_port(uri) == -1 || g_uri_get_port(uri) == 443) &&
+         g_uri_get_host(uri) && !g_ascii_strcasecmp(g_uri_get_host(uri), "challenges.cloudflare.com");
+}
+
 static gboolean page_policy(WebKitWebView* view, WebKitPolicyDecision* decision,
                             WebKitPolicyDecisionType type, gpointer) {
   if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) return FALSE;
@@ -53,7 +61,7 @@ static gboolean page_policy(WebKitWebView* view, WebKitPolicyDecision* decision,
   const char* url = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
   const int site = view == visible ? visible_site : page_site;
   if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && site >= 0 &&
-      (site_for_uri(url) == site || (url && g_str_has_prefix(url, "https://challenges.cloudflare.com/"))))
+      (site_for_uri(url) == site || challenge_uri(url)))
     return FALSE;
   webkit_policy_decision_ignore(decision);
   return TRUE;

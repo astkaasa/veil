@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:async';
 import 'dart:convert';
 
@@ -284,7 +285,19 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && !appLocked) {
       checkAge();
       schedule();
+      final current = page;
+      if (_resumeResolve &&
+          current != null &&
+          widget.active &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _resumeResolve = false;
+        unawaited(resolveNative(current));
+      }
     } else {
+      if (!host.desktop && state == AppLifecycleState.paused && resolving) {
+        cancelResolve();
+        _resumeResolve = true;
+      }
       stop();
     }
   }
@@ -558,10 +571,21 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     cancelResolve();
     suspend();
     final address = url;
-    final completed = await host.verify(address);
+    bool completed;
+    try {
+      completed = await host.verify(address);
+    } on PlatformException {
+      if (mounted) notify('站点窗口已关闭，请重试或检查系统 WebView');
+      return;
+    }
     if (!mounted || address != url) return;
     if (!completed) {
-      if (host.desktop) notify('请在应用内的验证窗口完成操作，外部浏览器的验证不会同步');
+      if (host.desktop)
+        notify(
+          Platform.isWindows
+              ? '请检查 WebView2 运行时（111 或更高版本），外部浏览器验证不会同步'
+              : '请在应用内完成验证，外部浏览器验证不会同步',
+        );
       return;
     }
     catalogs.clear();
@@ -907,8 +931,10 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
 
   bool resolving = false;
   int requestId = 0;
+  bool _resumeResolve = false;
   String? sourceError;
   void cancelResolve() {
+    _resumeResolve = false;
     requestId++;
     if (!resolving) return;
     resolving = false;
@@ -937,8 +963,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     return true;
   }
 
-  Future<void> resolveNative(Catalog p) async {
-    if (host.desktop ||
+  Future<void> resolveNative(Catalog p, {bool manual = false}) async {
+    if ((host.desktop && !manual) ||
         resolving ||
         site != 1 ||
         !p.video ||
@@ -980,11 +1006,19 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     if (p == null) return;
     final ticket = requestId;
     setState(() => sourceError = null);
-    final info = await host.sitePlayer(url);
+    Map<String, String>? info;
+    try {
+      info = await host.sitePlayer(url);
+    } on PlatformException {
+      info = {'error': 'engine'};
+    }
     if (!mounted || ticket != requestId || page != p) return;
     if (!acceptStream(p, info)) {
-      if (host.desktop && site == 1) {
-        setState(() => sourceError = 'missing');
+      if (info?['error'] == 'engine') {
+        notify('站点窗口异常关闭，请重新打开');
+      }
+      if (site == 1 && (host.desktop || info?['error'] != null)) {
+        setState(() => sourceError = info?['error'] ?? 'missing');
         if (p.sources.isNotEmpty)
           ScaffoldMessenger.of(
             context,
@@ -1002,6 +1036,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
   String get sourceStatus => switch (sourceError) {
     'verify' => '请先完成站点验证',
     'network' => '页面加载失败，请检查网络',
+    'timeout' => '获取超时，可在站点播放后点「切换原生播放」',
     'missing' => '未检测到正片源，请先在站点播放器中播放',
     'engine' => host.desktop ? '站点窗口加载失败，请重试或在浏览器打开' : '请检查 Android 系统 WebView',
     _ => host.desktop ? '在站点播放后关闭窗口，将尝试切换原生播放' : '可在站点播放后点「切换原生播放」',
@@ -1047,13 +1082,13 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                                       ),
                                     ),
                                   ),
-                                if (!host.desktop && site == 1)
+                                if (site == 1)
                                   FilledButton.icon(
                                     onPressed: resolving
                                         ? null
                                         : sourceError == 'verify'
                                         ? session
-                                        : () => resolveNative(p),
+                                        : () => resolveNative(p, manual: true),
                                     style: FilledButton.styleFrom(
                                       disabledForegroundColor: Colors.white,
                                       disabledBackgroundColor: Colors.black54,
@@ -1074,14 +1109,6 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                                           ? '登录或验证'
                                           : '重试原生播放',
                                     ),
-                                  ),
-                                if (host.desktop && site == 1)
-                                  TextButton(
-                                    onPressed: () => load(url, refresh: true),
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: Colors.white,
-                                    ),
-                                    child: const Text('重试原生播放'),
                                   ),
                                 TextButton(
                                   style: TextButton.styleFrom(

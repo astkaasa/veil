@@ -1,6 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'player_snapshot.dart';
+import 'settings_recovery.dart';
+
 const tracks = MethodChannel('veil/tracks');
 const bridge = MethodChannel('veil/browser');
 VeilPlatform host = AndroidPlatform();
@@ -31,8 +34,37 @@ class AndroidPlatform extends VeilPlatform {
   @override
   bool get desktop => false;
   @override
-  Future<Map<String, dynamic>> initialize() async =>
-      await bridge.invokeMapMethod<String, dynamic>('init') ?? {};
+  Future<Map<String, dynamic>> initialize() async {
+    final data = Map<String, dynamic>.of(
+      await bridge.invokeMapMethod<String, dynamic>('init', playerSnapshot) ??
+          {},
+    );
+    repairSettings(data);
+    return data;
+  }
+
+  @override
+  Future<void> clearSites() => bridge.invokeMethod<void>('clearSites');
+  @override
+  Stream<Duration> durations(String url) async* {
+    // Media3 may initially report TIME_UNSET for a VOD playlist.
+    for (int i = 0; i < 20; i++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      try {
+        final millis = await tracks.invokeMethod<int>('duration', {'uri': url});
+        if (millis == null) return;
+        if (millis > 0) {
+          yield Duration(milliseconds: millis);
+          return;
+        }
+      } on PlatformException {
+        return;
+      } on MissingPluginException {
+        return;
+      }
+    }
+  }
+
   @override
   Future<void> save(String name, Object value) =>
       bridge.invokeMethod<void>(name, value);

@@ -69,6 +69,7 @@ void main() {
 
   test('a lost profile window does not discard site routing', () async {
     await session.open(url, player: false);
+    await session.load(url);
     views.first.close();
     await Future<void>.delayed(Duration.zero);
     expect(session.handles(url), isTrue);
@@ -83,6 +84,7 @@ void main() {
       await session.open(url, player: false);
       expect(views[1].done.isCompleted, isTrue);
       expect(views.first.requested, isNull);
+      expect(session.handles(url), isFalse);
       expect(views.first.done.isCompleted, isFalse);
       final pages = await Future.wait([
         session.load(url),
@@ -134,6 +136,7 @@ void main() {
       response = {'url': 'https://other.invalid', 'html': html};
       await expectLater(session.load(url), throwsFormatException);
       response = {'html': html, 'agent': 'WebView2'};
+      await session.open(url, player: false);
       expect((await session.load(url)).entries, isNotEmpty);
     },
   );
@@ -167,6 +170,8 @@ void main() {
       response = {'url': url, 'verify': true};
       expect((await session.load(url)).verify, isTrue);
       expect(remembered, isEmpty);
+      expect(session.handles(url), isFalse);
+      await session.open(url, player: false);
       response = {
         'url': 'https://missav.ai/cn',
         'html': html,
@@ -244,6 +249,43 @@ void main() {
       await session.clear();
       expect(session.handles(url), isFalse);
       expect(calls.last, 'clearSite');
+    },
+  );
+
+  test(
+    'first HTTP verification checks the browser profile but leaves a real challenge to the user',
+    () async {
+      session = WebSession(
+        Directory('profile'),
+        windows: true,
+        fetch: (url) async => Catalog(url, '')..verify = true,
+        create: ({configuration}) async =>
+            FakeBrowser(configuration!, () => response),
+      );
+      response = {'verify': true};
+      expect((await session.load(url)).verify, isTrue);
+      expect(session.handles(url), isFalse);
+      response = {'html': html, 'agent': 'test'};
+      expect((await session.load(url)).entries.single.title, 'Sample');
+      expect(session.handles(url), isTrue);
+    },
+  );
+
+  test(
+    'retry uses only the player sample, without a catalog request',
+    () async {
+      const detail = 'https://missav.ws/cn/test-001';
+      response = {
+        'agent': 'test',
+        'page': detail,
+        'stream': 'https://surrit.com/a/master.m3u8',
+      };
+      final info = await session.resolve(detail);
+      expect(info?['url'], response['stream']);
+      expect(views.length, 1);
+      response = {'page': detail, 'error': 'verify'};
+      expect((await session.resolve(detail))?['error'], 'verify');
+      expect(views.length, 1);
     },
   );
 }

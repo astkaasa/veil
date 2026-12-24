@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+if command -v node >/dev/null; then node desktop/tool/check_snapshot.js; else echo "Node unavailable: skipping player snapshot tests"; fi
 root="$PWD"
 [[ $(uname -s) == Darwin ]] || { echo "This build requires macOS and Xcode."; exit 1; }
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"

@@ -1,6 +1,8 @@
 @echo off
 setlocal
 pushd "%~dp0desktop" || exit /b 1
+where node >nul 2>&1
+if not errorlevel 1 (node tool\check_snapshot.js || goto fail) else (echo Node unavailable: skipping player snapshot tests)
 where flutter >nul 2>&1 || (echo Please install Flutter 3.32.8 and Visual Studio 2022 with Desktop development with C++. & goto fail)
 call flutter config --enable-windows-desktop || goto fail
 call flutter pub get || goto fail

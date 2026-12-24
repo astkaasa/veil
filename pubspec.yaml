@@ -18,3 +18,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
+dependency_overrides:
+  video_player_android:
+    path: vendor/video_player_android

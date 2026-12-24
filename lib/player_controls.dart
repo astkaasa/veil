@@ -328,7 +328,11 @@ class _ControlState extends State<_Controls> {
                 onPressed: widget.expanded
                     ? widget.expand
                     : owner.widget.onRetry,
-                child: Text(widget.expanded ? '返回重试' : '播放失败，点此重试'),
+                child: Text(
+                  widget.expanded
+                      ? '返回重试'
+                      : playbackFailure(s.errorDescription),
+                ),
               ),
             );
           }

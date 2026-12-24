@@ -5,3 +5,11 @@ build/
 *.dmg
 *.dmg.sha256
 *.deb
+*.apk
+*.aab
+*.keystore
+*.jks
+key.properties
+.gradle/
+local.properties
+**/GeneratedPluginRegistrant.java

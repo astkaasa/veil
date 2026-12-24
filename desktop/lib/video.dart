@@ -160,7 +160,7 @@ class _Video {
       }),
       stream.error.listen((message) {
         // mpv continues with video when the OS has no audio output.
-        if (!message.endsWith('-> no sound.')) _error();
+        if (!message.endsWith('-> no sound.')) _error(message);
       }),
     ]);
     unawaited(_open(source));
@@ -205,9 +205,25 @@ class _Video {
     if (!closed && ready) events.add(event);
   }
 
-  void _error() {
+  void _error([String message = ""]) {
     if (!closed) {
-      events.addError(PlatformException(code: 'video', message: '媒体加载失败'));
+      final category =
+          RegExp(r'401|403|forbidden', caseSensitive: false).hasMatch(message)
+          ? 'access_denied'
+          : RegExp(r'timeout|timed out', caseSensitive: false).hasMatch(message)
+          ? 'timeout'
+          : RegExp(
+              r'network|connect|resolve host',
+              caseSensitive: false,
+            ).hasMatch(message)
+          ? 'network'
+          : RegExp(
+              r'demux|decod|format',
+              caseSensitive: false,
+            ).hasMatch(message)
+          ? 'demux'
+          : 'video';
+      events.addError(PlatformException(code: 'video', message: category));
     }
   }
 
