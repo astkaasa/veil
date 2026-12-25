@@ -13,7 +13,7 @@ class LateDurationHost extends AndroidPlatform {
   @override
   bool get desktop => true;
   @override
-  Stream<Duration> durations(String url) => updates.stream;
+  Stream<Duration> durations(int playerId) => updates.stream;
   @override
   Future<void> save(String name, Object value) async {}
 }
@@ -38,9 +38,9 @@ class FakeMedia extends VideoPlayerPlatform {
 
   @override
   Stream<VideoEvent> videoEventsFor(int playerId) {
-    events = StreamController<VideoEvent>.broadcast();
+    final stream = events = StreamController<VideoEvent>.broadcast();
     scheduleMicrotask(
-      () => events.add(
+      () => stream.add(
         VideoEvent(
           eventType: VideoEventType.initialized,
           duration: duration,
@@ -48,7 +48,7 @@ class FakeMedia extends VideoPlayerPlatform {
         ),
       ),
     );
-    return events.stream;
+    return stream.stream;
   }
 
   @override
@@ -346,9 +346,12 @@ void main() {
     expect(media.plays, isNotEmpty);
     // The stale 5s sample must not overwrite the 12s resume point.
     final controller = tester.state<MovieState>(find.byType(Movie)).video!;
-    expect(controller.value.position.inSeconds, 12);
+    expect(controller.target.inSeconds, 12);
+    expect(controller.current, Duration.zero);
+    expect(progress['abc'], 12000);
     media.position = const Duration(seconds: 12);
     await tester.pump(const Duration(milliseconds: 200));
+    expect(controller.current.inSeconds, 12);
     media.position = const Duration(seconds: 14);
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpWidget(const SizedBox());

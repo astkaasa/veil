@@ -9,6 +9,7 @@ import 'package:veil/navigation.dart';
 import 'package:veil/prefs.dart';
 import 'package:veil/reader.dart' show ReaderState;
 import 'package:veil/search.dart';
+import 'package:veil/source_filter.dart';
 
 class Desktop extends AndroidPlatform {
   @override
@@ -80,6 +81,42 @@ void main() {
     incomingLinks.pending = null;
     forwardHistory.clear();
   });
+
+  testWidgets(
+    'cross-site search follows its source and restores the original tab',
+    (t) async {
+      await show(t);
+      final root = reader(t);
+      root.scroll.jumpTo(310);
+      await t.pumpAndSettle();
+      await tap(t, find.byTooltip('搜索'));
+      await t.enterText(find.byType(TextField), 'first');
+      await tap(t, find.byTooltip('提交搜索'));
+      await tap(t, find.byTooltip('搜索'));
+      await tap(
+        t,
+        find.descendant(
+          of: find.byType(SourceFilter),
+          matching: find.text('MissAV'),
+        ),
+      );
+      await t.enterText(find.byType(TextField), 'second');
+      await tap(t, find.byTooltip('提交搜索'));
+      expect(reader(t).site, 1);
+      expect(find.text('热门'), findsOneWidget);
+      expect(find.text('推荐'), findsNothing);
+      await back(t);
+      expect(reader(t), root);
+      expect(root.scroll.offset, 310);
+      expect(find.text('推荐'), findsOneWidget);
+      await tap(t, find.byTooltip('更多'));
+      await tap(t, find.text('前进'));
+      expect(reader(t).site, 1);
+      await tap(t, find.text('热门'));
+      expect(requests.last, tabUrl(1, 1));
+      await t.pumpWidget(const SizedBox());
+    },
+  );
 
   for (final desktop in [false, true]) {
     testWidgets(

@@ -39,10 +39,11 @@ Future<void> saveQuality(int site, String value) async {
   }
 }
 
-Future<List<String>> trackChoices(String uri) async {
+Future<List<String>> trackChoices(int? playerId) async {
+  if (playerId == null) return [];
   try {
     final heights = await host
-        .heights(uri)
+        .heights(playerId)
         .timeout(const Duration(seconds: 2), onTimeout: () => const <int>[]);
     return sortedChoices(heights.where((h) => h > 0).map((h) => '${h}p'));
   } on PlatformException {
@@ -52,10 +53,11 @@ Future<List<String>> trackChoices(String uri) async {
   }
 }
 
-Future<bool> selectTrack(String uri, String choice) async {
+Future<bool> selectTrack(int? playerId, String choice) async {
+  if (playerId == null) return false;
   try {
     return await host
-        .chooseHeight(uri, heightOf(choice) ?? 0)
+        .chooseHeight(playerId, heightOf(choice) ?? 0)
         .timeout(const Duration(seconds: 2), onTimeout: () => false);
   } on PlatformException {
     return false;

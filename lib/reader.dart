@@ -561,6 +561,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     if (link != null &&
         mounted &&
         isSearch &&
+        widget.onSearch == null &&
         widget.select == null &&
         link != url) {
       forwardHistory.clear();
@@ -1023,14 +1024,16 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     }
     if (!mounted || ticket != requestId || page != p) return;
     // Closing a desktop site window is not a request to reopen the exact
-    // same denied URL. The WebView owns its session, not the HLS decoder.
+    // same failed URL. The WebView owns its session, not the HLS decoder.
     final current = movie.currentState;
     if (host.desktop &&
         current != null &&
-        current.accessDenied &&
+        (current.failed || current.video?.value.hasError == true) &&
         (info?['agent'] == null || info?['agent'] == p.agent) &&
         info?['url'] == current.video?.dataSource) {
-      notify('此视频需要站点会话，请在站点播放器中观看');
+      notify(
+        current.accessDenied ? '此视频需要站点会话，请在站点播放器中观看' : '播放源未变化，请刷新播放源后重试',
+      );
       return;
     }
     if (!acceptStream(p, info)) {

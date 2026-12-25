@@ -33,17 +33,15 @@ class DesktopVideo extends VideoPlayerPlatform {
     return id;
   }
 
-  _Video? _find(String url) =>
-      _videos.values.where((v) => v.url == url).lastOrNull;
-  Stream<Duration> durations(String url) async* {
-    final player = _find(url)?.player;
+  Stream<Duration> durations(int playerId) async* {
+    final player = _videos[playerId]?.player;
     if (player == null) return;
     yield player.state.duration;
     yield* player.stream.duration;
   }
 
-  Future<bool> seekWithoutLength(String url, Duration to) async {
-    final video = _find(url);
+  Future<bool> seekWithoutLength(int playerId, Duration to) async {
+    final video = _videos[playerId];
     final native = video?.player.platform;
     if (video == null || native is! NativePlayer || to.isNegative) return false;
     try {
@@ -58,9 +56,10 @@ class DesktopVideo extends VideoPlayerPlatform {
     }
   }
 
-  List<int> heights(String url) => _find(url)?.tracks.keys.toList() ?? [];
-  Future<bool> choose(String url, int height) async {
-    final video = _find(url);
+  List<int> heights(int playerId) =>
+      _videos[playerId]?.tracks.keys.toList() ?? [];
+  Future<bool> choose(int playerId, int height) async {
+    final video = _videos[playerId];
     if (video == null) return false;
     final track = height == 0 ? VideoTrack.auto() : video.tracks[height];
     if (track == null) return false;
@@ -114,7 +113,10 @@ class DesktopVideo extends VideoPlayerPlatform {
 }
 
 class _Video {
-  final String url;
+  final DataSource source;
+  String get url => source.uri!;
+  HttpClient? _probe;
+  bool _failed = false;
   final Player player;
   late final VideoController controller;
   final events = StreamController<VideoEvent>();
@@ -126,9 +128,8 @@ class _Video {
       if ((t.h ?? 0) > 0 && t.image != true && t.albumart != true) t.h!: t,
   };
 
-  _Video(DataSource source, bool attachTexture)
-    : url = source.uri!,
-      player = Player(
+  _Video(this.source, bool attachTexture)
+    : player = Player(
         configuration: PlayerConfiguration(
           protocolWhitelist: [
             'tcp', 'tls', 'http', 'https', 'crypto', 'data',
@@ -184,10 +185,10 @@ class _Video {
         if (!message.endsWith('-> no sound.')) _error(message);
       }),
     ]);
-    unawaited(_open(source));
+    unawaited(_open());
   }
 
-  Future<void> _open(DataSource source) async {
+  Future<void> _open() async {
     try {
       final backend = player.platform;
       if (backend is NativePlayer) {
@@ -206,7 +207,7 @@ class _Video {
   }
 
   void _initialize() {
-    if (ready || closed) return;
+    if (ready || closed || _failed) return;
     final state = player.state;
     final width = state.videoParams.dw ?? 0, height = state.videoParams.dh ?? 0;
     if (width <= 0 || height <= 0) return;
@@ -223,36 +224,75 @@ class _Video {
   }
 
   void _emit(VideoEvent event) {
-    if (!closed && ready) events.add(event);
+    if (!closed && ready && !_failed) events.add(event);
   }
 
-  void _error([String message = ""]) {
-    if (!closed) {
-      final category =
-          RegExp(
-            r'\b(401|403)\b|forbidden',
+  // Some mpv builds only report a generic open failure. Only check the
+  // original playlist on that path. Never follow redirects or copy credentials.
+  Future<bool> _denied(Uri uri, HttpClient client) async {
+    final request = await client.headUrl(uri);
+    request.followRedirects = false;
+    for (final entry in source.httpHeaders.entries) {
+      if (const {
+        'user-agent',
+        'origin',
+        'referer',
+      }.contains(entry.key.toLowerCase())) {
+        request.headers.set(entry.key, entry.value);
+      }
+    }
+    final response = await request.close();
+    return response.statusCode == 401 || response.statusCode == 403;
+  }
+
+  Future<void> _error([String message = '']) async {
+    if (closed || _failed) return;
+    _failed = true;
+    var category =
+        RegExp(
+          r'\b(401|403)\b|forbidden',
+          caseSensitive: false,
+        ).hasMatch(message)
+        ? 'access_denied'
+        : RegExp(r'timeout|timed out', caseSensitive: false).hasMatch(message)
+        ? 'timeout'
+        : RegExp(
+            r'network|connect|resolve host',
             caseSensitive: false,
           ).hasMatch(message)
-          ? 'access_denied'
-          : RegExp(r'timeout|timed out', caseSensitive: false).hasMatch(message)
-          ? 'timeout'
-          : RegExp(
-              r'network|connect|resolve host',
-              caseSensitive: false,
-            ).hasMatch(message)
-          ? 'network'
-          : RegExp(
-              r'demux|decod|format',
-              caseSensitive: false,
-            ).hasMatch(message)
-          ? 'demux'
-          : 'video';
+        ? 'network'
+        : RegExp(r'demux|decod|format', caseSensitive: false).hasMatch(message)
+        ? 'demux'
+        : 'video';
+    final uri = Uri.parse(url);
+    if (!ready &&
+        category == 'video' &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.userInfo.isEmpty &&
+        uri.path.toLowerCase().endsWith('.m3u8')) {
+      try {
+        final client = _probe = HttpClient();
+        if (await _denied(
+          uri,
+          client,
+        ).timeout(const Duration(milliseconds: 1500))) {
+          category = 'access_denied';
+        }
+      } catch (_) {
+        // Keep the original classification if the check could not finish.
+      } finally {
+        _probe?.close(force: true);
+        _probe = null;
+      }
+    }
+    if (!closed) {
       events.addError(PlatformException(code: 'video', message: category));
     }
   }
 
   Future<void> dispose() async {
     closed = true;
+    _probe?.close(force: true);
     await Future.wait(_listeners.map((listener) => listener.cancel()));
     await player.dispose();
     await events.close();

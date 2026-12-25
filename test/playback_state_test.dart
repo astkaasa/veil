@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil/catalog.dart';
 import 'package:veil/highlights.dart';
 import 'package:veil/player.dart';
-import 'package:video_player/video_player.dart' show VideoPlayer;
+import 'package:veil/playback_controller.dart' show PlaybackView;
 import 'package:veil/prefs.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'player_test.dart' show FakeMedia, LateDurationHost;
@@ -14,7 +14,7 @@ class _Host extends LateDurationHost {
   @override
   Future<void> fullscreen(bool enabled) async => modes.add(enabled);
   @override
-  Future<List<int>> heights(String url) async => [];
+  Future<List<int>> heights(int playerId) async => [];
 }
 
 void main() {
@@ -24,6 +24,8 @@ void main() {
   late Map<String, int> history;
   late int siteOpens;
   setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(tracks, (_) async => null);
     final previous = host;
     host = platform = _Host();
     addTearDown(() async {
@@ -128,6 +130,8 @@ void main() {
       platform.updates.add(const Duration(minutes: 2));
       await t.pump();
       expect(media.positions, isEmpty);
+      await t.pump();
+      expect(find.textContaining('无法获取时长'), findsNothing);
       await t.pumpWidget(const SizedBox());
     },
   );
@@ -160,7 +164,7 @@ void main() {
     await t.pump();
     await t.pump();
     expect(platform.updates.hasListener, isTrue);
-    final v = t.widget<VideoPlayer>(find.byType(VideoPlayer)).controller;
+    final v = t.widget<PlaybackView>(find.byType(PlaybackView)).controller;
     await advance(t, 2);
     expect(v.value.position.inSeconds, 2);
     platform.updates.add(const Duration(seconds: 8));
@@ -195,7 +199,8 @@ void main() {
       final v = m.video!;
       await v.seekTo(const Duration(seconds: 40));
       await advance(t, 1);
-      expect(v.value.position.inSeconds, 40);
+      expect(v.target.inSeconds, 40);
+      expect(v.current, Duration.zero);
       await advance(t, 36);
       await advance(t, 37);
       expect(v.value.position.inSeconds, 37);

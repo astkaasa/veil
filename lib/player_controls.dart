@@ -58,6 +58,7 @@ class _ControlState extends State<_Controls> {
   bool _showedFallback = false;
   void changed() {
     if (!mounted) return;
+    if (!v.seekUnavailable) _showedFallback = false;
     if (v.seekUnavailable && !_showedFallback) {
       _showedFallback = true;
       visible = true;
@@ -138,7 +139,7 @@ class _ControlState extends State<_Controls> {
               ? '暂不支持跳转'
               : v.hasManualIntent
               ? '获取时长后跳转'
-              : clockText(v.current),
+              : clockText(v.target),
         );
       }
     } on PlatformException {
@@ -148,7 +149,6 @@ class _ControlState extends State<_Controls> {
 
   KeyEventResult onKey(KeyEvent event) {
     if (!mounted ||
-        v.value.hasError ||
         widget.owner.video != v ||
         event is KeyUpEvent ||
         inPip.value ||
@@ -166,6 +166,11 @@ class _ControlState extends State<_Controls> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    if (v.value.hasError &&
+        !(widget.expanded &&
+            (key == LogicalKeyboardKey.escape ||
+                key == LogicalKeyboardKey.keyF)))
+      return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.space) {
       if (event is KeyDownEvent) toggle();
     } else if (key == LogicalKeyboardKey.keyF ||
@@ -434,7 +439,8 @@ class _ControlState extends State<_Controls> {
       valueListenable: inPip,
       builder: (_, small, __) => ValueListenableBuilder<VideoPlayerValue>(
         valueListenable: v,
-        builder: (ctx, s, _) {
+        child: PlaybackView(v),
+        builder: (ctx, s, view) {
           final owner = widget.owner;
           if (s.hasError) {
             final useSite =
@@ -455,7 +461,7 @@ class _ControlState extends State<_Controls> {
             child: SizedBox(
               width: s.size.width,
               height: s.size.height,
-              child: VideoPlayer(v),
+              child: view,
             ),
           );
           if (small) {
@@ -676,7 +682,10 @@ class _ControlState extends State<_Controls> {
                           onPressed: () => owner.runPlayerAction(
                             owner.widget.onSitePlayer ??
                                 owner.widget.onRetry ??
-                                () => owner.load(owner.quality, v.current),
+                                () => owner.load(
+                                  owner.quality,
+                                  owner.resumePosition,
+                                ),
                           ),
                           child: Text(
                             owner.widget.onSitePlayer != null

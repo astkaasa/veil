@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:video_player/video_player.dart';
 
 import 'cache.dart';
 import 'catalog.dart';
@@ -288,23 +287,23 @@ class _ClipPreviewState extends State<ClipPreview> {
         await failed();
         return;
       }
-      final options = VideoPlayerOptions(mixWithOthers: true);
       final video = controller = cached != null
-          ? PlaybackController.file(cached, videoPlayerOptions: options)
+          ? PlaybackController.file(cached, mixWithOthers: true)
           : PlaybackController(
               Uri.parse(url),
               httpHeaders: mediaHeaders(page, url),
-              videoPlayerOptions: options,
+              mixWithOthers: true,
             );
       try {
-        await video.initialize().timeout(const Duration(seconds: 9));
+        await video.initialize(timeout: const Duration(seconds: 9));
         if (!mounted) return;
-        video.watchLength(host.durations(video.dataSource));
+        video.watchLength();
         await video.setVolume(number("volume", 0) / 100);
         if (!mounted) return;
         await video.setLooping(!sample);
         if (!mounted) return;
         await video.play();
+        if (video.value.hasError) throw StateError('Preview failed');
         if (mounted) {
           video.addListener(checkError);
           setState(() => ready = true);
@@ -324,7 +323,7 @@ class _ClipPreviewState extends State<ClipPreview> {
       } catch (_) {
         if (!mounted) return;
         controller = null;
-        await video.dispose();
+        unawaited(video.dispose());
         if (cached == null) {
           if (mounted) await failed();
           return;
@@ -362,7 +361,7 @@ class _ClipPreviewState extends State<ClipPreview> {
     cutoff?.cancel();
     controller = null;
     setState(() => ready = false);
-    unawaited(video.dispose());
+    scheduleMicrotask(video.dispose);
     unawaited(failed());
   }
 
@@ -382,7 +381,7 @@ class _ClipPreviewState extends State<ClipPreview> {
           child: Center(
             child: AspectRatio(
               aspectRatio: controller!.value.aspectRatio,
-              child: VideoPlayer(controller!),
+              child: PlaybackView(controller!),
             ),
           ),
         )

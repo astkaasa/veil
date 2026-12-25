@@ -29,9 +29,9 @@ class _Desktop extends AndroidPlatform {
   @override
   bool foreground = true;
   @override
-  Future<List<int>> heights(String url) async => [480, 720];
+  Future<List<int>> heights(int playerId) async => [480, 720];
   @override
-  Future<bool> chooseHeight(String url, int height) async => true;
+  Future<bool> chooseHeight(int playerId, int height) async => true;
   final modes = <bool>[];
   @override
   Future<void> fullscreen(bool enabled) async => modes.add(enabled);

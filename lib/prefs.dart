@@ -97,7 +97,7 @@ double progressOf(Map m) => !hasLength(m)
     ? 0
     : ((m['pos'] as int) / (m['duration'] as int)).clamp(0, 1).toDouble();
 
-bool completed(Map m) =>
-    m['completed'] == true ||
-    (m['duration'] as int) > 0 &&
-        (m['duration'] as int) - (m['pos'] as int) <= 5000;
+bool completed(Map m) => m['completed'] is bool
+    ? m['completed'] as bool
+    : (m['duration'] as int) > 0 &&
+          (m['duration'] as int) - (m['pos'] as int) <= 5000;

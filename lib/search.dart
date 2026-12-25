@@ -21,7 +21,9 @@ String? searchTerm(String url) {
   final segments = u.pathSegments;
   final i = segments.indexOf('search');
   if (i < 0) return null;
-  if (siteOf(u) == 0) return u.queryParameters['search'];
+  final site = siteOf(u);
+  if (site < 0) return null;
+  if (site == 0) return u.queryParameters['search'];
   return i + 1 < segments.length ? segments[i + 1] : null;
 }
 

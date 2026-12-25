@@ -18,10 +18,10 @@ abstract class VeilPlatform {
   Future<Map<String, dynamic>> initialize();
   Future<void> save(String name, Object value);
   Future<void> clearSites() async {}
-  Stream<Duration> durations(String url) => const Stream.empty();
-  Future<bool> seekWithoutLength(String url, Duration to) async => false;
-  Future<List<int>> heights(String url);
-  Future<bool> chooseHeight(String url, int height);
+  Stream<Duration> durations(int playerId) => const Stream.empty();
+  Future<bool> seekWithoutLength(int playerId, Duration to) async => false;
+  Future<List<int>> heights(int playerId);
+  Future<bool> chooseHeight(int playerId, int height);
   Future<String?> cookies(String url);
   String? userAgent(String url) => null;
   Future<bool> verify(String url);
@@ -49,7 +49,7 @@ class AndroidPlatform extends VeilPlatform {
   @override
   Future<void> clearSites() => bridge.invokeMethod<void>('clearSites');
   @override
-  Stream<Duration> durations(String url) {
+  Stream<Duration> durations(int playerId) {
     // Probe early for TIME_UNSET, then back off. A known duration may still
     // change on a growing playlist. Cancel the timer with the controller.
     late StreamController<Duration> stream;
@@ -66,7 +66,9 @@ class AndroidPlatform extends VeilPlatform {
       timer = Timer(Duration(milliseconds: delay), () async {
         reads++;
         try {
-          final ms = await tracks.invokeMethod<int>('duration', {'uri': url});
+          final ms = await tracks.invokeMethod<int>('duration', {
+            'playerId': playerId,
+          });
           if (!stream.hasListener) return;
           if (ms != null && ms > 0 && previous != ms) {
             previous = ms;
@@ -90,10 +92,10 @@ class AndroidPlatform extends VeilPlatform {
   }
 
   @override
-  Future<bool> seekWithoutLength(String url, Duration to) async {
+  Future<bool> seekWithoutLength(int playerId, Duration to) async {
     try {
       return await tracks.invokeMethod<bool>('seek', {
-            'uri': url,
+            'playerId': playerId,
             'position': to.inMilliseconds,
           }) ??
           false;
@@ -108,12 +110,13 @@ class AndroidPlatform extends VeilPlatform {
   Future<void> save(String name, Object value) =>
       bridge.invokeMethod<void>(name, value);
   @override
-  Future<List<int>> heights(String url) async =>
-      await tracks.invokeListMethod<int>('list', {'uri': url}) ?? const <int>[];
+  Future<List<int>> heights(int playerId) async =>
+      await tracks.invokeListMethod<int>('list', {'playerId': playerId}) ??
+      const <int>[];
   @override
-  Future<bool> chooseHeight(String url, int height) async =>
+  Future<bool> chooseHeight(int playerId, int height) async =>
       await tracks.invokeMethod<bool>('select', {
-        'uri': url,
+        'playerId': playerId,
         'height': height,
       }) ??
       false;

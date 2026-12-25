@@ -10,19 +10,27 @@ import 'package:veil/player.dart';
 import 'package:veil/prefs.dart';
 import 'package:veil/quality.dart';
 import 'package:veil/reader.dart';
-import 'package:video_player/video_player.dart' show VideoPlayer;
+import 'package:veil/playback_controller.dart'
+    show PlaybackController, PlaybackPhase, PlaybackView;
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 import 'player_test.dart' show FakeMedia, LateDurationHost;
 
 class _Host extends LateDurationHost {
+  bool focused = true;
+  @override
+  bool get foreground => focused;
+  Future<bool> Function(Duration)? direct;
+  @override
+  Future<bool> seekWithoutLength(int playerId, Duration to) =>
+      direct?.call(to) ?? super.seekWithoutLength(playerId, to);
   String? stream;
   @override
   Future<Map<String, String>?> sitePlayer(String url) async =>
       stream == null ? null : {'url': stream!, 'agent': 'WebView'};
 
   @override
-  Future<List<int>> heights(String url) async => [];
+  Future<List<int>> heights(int playerId) async => [];
 }
 
 class _Order extends FakeMedia {
@@ -31,7 +39,40 @@ class _Order extends FakeMedia {
   Future<void> seekTo(int playerId, Duration position) async {
     await super.seekTo(playerId, position);
     if (positions.length == 1) await gate.future;
+    this.position = position;
   }
+}
+
+class _FailSeek extends FakeMedia {
+  @override
+  Future<void> seekTo(int id, Duration to) async {
+    await super.seekTo(id, to);
+    throw PlatformException(code: 'seek', message: 'unsupported');
+  }
+}
+
+class _FailCreate extends FakeMedia {
+  int attempts = 0;
+  @override
+  Future<int> create(DataSource source) async {
+    if (++attempts == 1)
+      throw PlatformException(code: 'init', message: 'failed to create');
+    return super.create(source);
+  }
+}
+
+class _DelayedCreate extends FakeMedia {
+  final first = Completer<void>();
+  final released = <int>[];
+  @override
+  Future<int> create(DataSource source) async {
+    final id = await super.create(source);
+    if (id == 1) await first.future;
+    return id;
+  }
+
+  @override
+  Future<void> dispose(int playerId) async => released.add(playerId);
 }
 
 void main() {
@@ -41,6 +82,8 @@ void main() {
   late Map<String, int> hist;
   const known = Duration(minutes: 2);
   setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(tracks, (_) async => null);
     final before = host;
     host = hostTest = _Host();
     media = FakeMedia()
@@ -170,9 +213,10 @@ void main() {
       await c.pause();
       final old = c.userSeek(const Duration(seconds: 20));
       await t.pump();
-      await c.userSeek(const Duration(seconds: 70));
+      final newest = c.userSeek(const Duration(seconds: 70));
+      expect(media.positions, [const Duration(seconds: 20)]);
       order.gate.complete();
-      await old;
+      await Future.wait([old, newest]);
       await t.pump(const Duration(seconds: 4));
       final p = c.current;
       await close(t);
@@ -207,6 +251,8 @@ void main() {
       hostTest.updates.add(known);
       await t.pump();
       expect(media.positions.single.inSeconds, 4);
+      expect(hist['clock'], 45000);
+      await move(t, 4);
       await close(t);
       expect(hist['clock'], 4000);
     },
@@ -338,6 +384,9 @@ void main() {
       await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await t.pump();
       expect(targets, [15000]);
+      expect(m.video!.target.inSeconds, 15);
+      expect(m.video!.current.inSeconds, 5);
+      await move(t, 15);
       expect(m.video!.current.inSeconds, 15);
       hostTest.updates.add(known);
       await t.pump();
@@ -429,7 +478,7 @@ void main() {
       await t.pump();
       expect(
         t
-            .widget<VideoPlayer>(find.byType(VideoPlayer))
+            .widget<PlaybackView>(find.byType(PlaybackView))
             .controller
             .value
             .duration,
@@ -474,6 +523,320 @@ void main() {
       await close(t);
     },
   );
+  const oldPoint = Duration(seconds: 45);
+  testWidgets('native rejects saved seek, exit before old point', (t) async {
+    VideoPlayerPlatform.instance = media = _FailSeek()..duration = known;
+    hist['clock'] = 45000;
+    final m = await open(t);
+    expect(m.ready, isTrue);
+    expect(find.textContaining('跳转失败'), findsOneWidget);
+    await move(t, 6);
+    await close(t);
+    expect(hist['clock'], 45000);
+  });
+  testWidgets('block first seek, then newest target and autosave', (t) async {
+    final o = _Order()..duration = known;
+    VideoPlayerPlatform.instance = media = o;
+    final m = await open(t);
+    final v = m.video!;
+    await move(t, 8);
+    await v.pause();
+    final slow = v.userSeek(const Duration(seconds: 20));
+    await t.pump();
+    unawaited(v.userSeek(const Duration(seconds: 70)));
+    await t.pump(const Duration(seconds: 22));
+    expect(v.phase, PlaybackPhase.failed);
+    expect(v.confirming, isFalse);
+    expect(v.value.hasError, isTrue);
+    expect(hist['clock'], 8000);
+    o.gate.complete();
+    await slow;
+    await t.pump();
+    await close(t);
+    expect(media.positions, [const Duration(seconds: 20)]);
+    expect(hist['clock'], 8000);
+  });
+  testWidgets('paused decoder acknowledges but stays at origin', (t) async {
+    media.duration = known;
+    final m = await open(t);
+    await move(t, 12);
+    final v = m.video!;
+    await v.pause();
+    await v.userSeek(oldPoint);
+    await t.pump(const Duration(seconds: 4));
+    expect(v.target, media.position);
+    expect(v.current, const Duration(seconds: 12));
+    await close(t);
+    expect(hist['clock'], 12000);
+  });
+  testWidgets(
+    'short provisional duration reached before correction without EOF',
+    (t) async {
+      hist['clock'] = 45000;
+      media.duration = const Duration(seconds: 10);
+      final m = await open(t);
+      await move(t, 10);
+      expect(m.video!.value.isCompleted, isFalse);
+      expect(hist['clock'], 45000);
+      hostTest.updates.add(known);
+      await t.pump();
+      await close(t);
+      expect(media.positions, [oldPoint]);
+    },
+  );
+  testWidgets('desktop regain window focus after load then manually play', (
+    t,
+  ) async {
+    hist['clock'] = 45000;
+    media.duration = known;
+    hostTest.focused = false;
+    final m = await open(t);
+    expect(media.plays, isEmpty);
+    hostTest.focused = true;
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pump();
+    await move(t, 6);
+    expect(m.video!.playing, isTrue);
+    await close(t);
+    expect(media.positions, [oldPoint]);
+  });
+  testWidgets('unknown duration seek accepted just after metadata arrived', (
+    t,
+  ) async {
+    final gate = Completer<bool>();
+    final direct = <Duration>[];
+    hostTest.direct = (to) {
+      direct.add(to);
+      return gate.future;
+    };
+    final m = await open(t);
+    await move(t, 5);
+    final sent = m.video!.userSeek(oldPoint);
+    await t.pump();
+    hostTest.updates.add(known);
+    await t.pump();
+    gate.complete(true);
+    await sent;
+    await close(t);
+    expect([...direct, ...media.positions], [oldPoint]);
+  });
+  testWidgets(
+    'first platform create throws before initialized with fallback quality',
+    (t) async {
+      final f = _FailCreate()..duration = known;
+      VideoPlayerPlatform.instance = media = f;
+      page.sources['480p'] = 'https://example.org/b.m3u8';
+      final m = await open(t);
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump(const Duration(seconds: 45));
+      expect(f.attempts, 2);
+      expect(m.quality, '480p');
+      expect(m.ready, isTrue);
+      expect(m.failed, isFalse);
+      await close(t);
+    },
+  );
+  testWidgets(
+    'manual seek to unknown-length stream that becomes seekable after timeout',
+    (t) async {
+      var calls = 0;
+      var supported = false;
+      hostTest.direct = (to) async {
+        calls++;
+        return supported;
+      };
+      final m = await open(t);
+      await m.video!.userSeek(oldPoint);
+      await t.pump(const Duration(seconds: 9));
+      expect(m.video!.seekUnavailable, isTrue);
+      supported = true;
+      await m.video!.userSeek(const Duration(seconds: 17));
+      await close(t);
+      expect(calls, 2);
+    },
+  );
+  testWidgets(
+    'pause after unknown length direct seek then replay while history exists',
+    (t) async {
+      hist['clock'] = 45000;
+      hostTest.direct = (to) async => true;
+      final m = await open(t);
+      await move(t, 8);
+      await m.video!.pause();
+      await m.video!.userSeek(const Duration(seconds: 25));
+      await t.pump(const Duration(seconds: 4));
+      await close(t);
+      expect(hist['clock'], 45000);
+    },
+  );
+  testWidgets('completion with unknown length then late metadata', (t) async {
+    await open(t);
+    await move(t, 37);
+    media.events.add(VideoEvent(eventType: VideoEventType.completed));
+    await t.pump();
+    await t.pump();
+    expect(completed(watched['clock']), isTrue);
+    hostTest.updates.add(known);
+    await t.pump();
+    await close(t);
+    expect(completed(watched['clock']), isTrue);
+    expect(hist.containsKey('clock'), isFalse);
+  });
+
+  testWidgets('drag waits for the final native seek before resuming', (
+    t,
+  ) async {
+    final o = _Order()..duration = known;
+    VideoPlayerPlatform.instance = media = o;
+    final m = await open(t);
+    final slider = t.getRect(find.byType(LinearProgressIndicator).last);
+    final g = await t.startGesture(Offset(slider.left + 10, slider.center.dy));
+    await g.moveBy(Offset(slider.width * .25, 0));
+    await t.pump(const Duration(milliseconds: 250));
+    await g.moveBy(Offset(slider.width * .25, 0));
+    await g.up();
+    await t.pump();
+    expect(m.video!.playing, isFalse);
+    expect(o.plays, [1]);
+    expect(o.positions.length, 1);
+    o.gate.complete();
+    await t.pump();
+    expect(m.video!.playing, isTrue);
+    expect(o.plays, [1, 1]);
+    expect(o.positions.length, 2);
+    expect(o.positions.last, greaterThan(o.positions.first));
+    await close(t);
+  });
+  testWidgets('rebuffer flag and play intent preserve screen while waiting', (
+    t,
+  ) async {
+    media.duration = known;
+    final m = await open(t);
+    await move(t, 6);
+    media.events.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    media.events.add(
+      VideoEvent(
+        eventType: VideoEventType.isPlayingStateUpdate,
+        isPlaying: false,
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    await t.pump(const Duration(seconds: 2));
+    expect(m.keepingAwake, isTrue);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await t.pump(const Duration(seconds: 31));
+    expect(m.keepingAwake, isFalse);
+    await close(t);
+  });
+
+  for (final key in [LogicalKeyboardKey.escape, LogicalKeyboardKey.keyF]) {
+    testWidgets('fullscreen runtime error then ${key.keyLabel}', (t) async {
+      media.duration = known;
+      final m = await open(t);
+      await m.video!.pause();
+      await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await t.pumpAndSettle();
+      expect(m.fullRoute, isNotNull);
+      media.events.addError(
+        PlatformException(code: 'video', message: 'network'),
+      );
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(key);
+      await t.pumpAndSettle();
+      expect(m.fullRoute, isNull);
+      await close(t);
+    });
+  }
+  testWidgets(
+    'keyboard accepts later seek while a direct durationless seek has not finished',
+    (t) async {
+      final gate = Completer<void>();
+      final landed = <Duration>[];
+      hostTest.direct = (to) async {
+        if (to == const Duration(seconds: 10)) await gate.future;
+        landed.add(to);
+        media.position = to;
+        return true;
+      };
+      final m = await open(t);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump();
+      gate.complete();
+      await t.pump(const Duration(seconds: 5));
+      expect(landed.map((d) => d.inSeconds), [10, 20]);
+      expect(m.video!.current, media.position);
+      await close(t);
+      expect(media.position.inSeconds, 20);
+    },
+  );
+
+  testWidgets('late creation releases only the old handle after fallback', (
+    t,
+  ) async {
+    final f = _DelayedCreate();
+    VideoPlayerPlatform.instance = media = f;
+    page.sources['480p'] = 'https://example.org/b.m3u8';
+    final m = await open(t);
+    final first = m.video!;
+    await t.pump(const Duration(seconds: 21));
+    expect(first.phase, PlaybackPhase.disposed);
+    expect(m.quality, '480p');
+    expect(m.video!.playerId, 2);
+    expect(f.plays, [2]);
+    f.first.complete();
+    await t.pump();
+    expect(f.released, [1]);
+    expect(m.video!.playing, isTrue);
+    await close(t);
+    expect(f.released, [1, 2]);
+  });
+
+  testWidgets('two controllers for one URL address their own native handles', (
+    t,
+  ) async {
+    final seen = <(String, int, bool)>[];
+    host = AndroidPlatform();
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(tracks, (
+      call,
+    ) async {
+      seen.add((
+        call.method,
+        call.arguments['playerId'] as int,
+        call.arguments.containsKey('uri') as bool,
+      ));
+      return switch (call.method) {
+        'duration' => 90000,
+        'list' => [360, 720],
+        _ => true,
+      };
+    });
+    final url = Uri.parse(page.sources.values.single);
+    final first = PlaybackController(url);
+    final second = PlaybackController(url);
+    await Future.wait([first.initialize(), second.initialize()]);
+    expect(first.playerId, 1);
+    expect(second.playerId, 2);
+    first.watchLength();
+    await t.pump();
+    await second.userSeek(const Duration(seconds: 8));
+    expect(await trackChoices(first.playerId), ['720p', '360p']);
+    expect(await selectTrack(second.playerId, '720p'), isTrue);
+    await t.pump(const Duration(milliseconds: 210));
+    await t.pump();
+    expect(seen, [
+      ('seek', 2, false),
+      ('list', 1, false),
+      ('select', 2, false),
+      ('duration', 1, false),
+    ]);
+    expect(first.value.duration, const Duration(seconds: 90));
+    expect(second.lengthKnown, isFalse);
+    await first.dispose();
+    await second.dispose();
+  });
 }
 
 class _Silent extends FakeMedia {

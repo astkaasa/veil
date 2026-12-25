@@ -1,9 +1,9 @@
-// Headless integration check. Real libmpv with a null output, no screen or network.
+// Headless integration checks with real libmpv, local files and loopback HTTP.
 // FFmpeg can generate a fixture. VEIL_HLS_SAMPLE overrides it.
-import 'dart:async';
 import 'dart:io';
 import 'dart:ffi';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:veil/playback_controller.dart';
@@ -45,9 +45,7 @@ void unavailable(String reason) {
   markTestSkipped(reason);
 }
 
-Future<File?> localPlaylist() async {
-  final supplied = Platform.environment['VEIL_HLS_SAMPLE'];
-  if (supplied != null) return File(supplied).absolute;
+bool startMpv() {
   final libraries = [
     if (Platform.environment['LIBMPV_LIBRARY_PATH'] case final String path)
       path,
@@ -64,8 +62,18 @@ Future<File?> localPlaylist() async {
     }
   })) {
     unavailable('Provide libmpv or set LIBMPV_LIBRARY_PATH');
-    return null;
+    return false;
   }
+  MediaKit.ensureInitialized();
+  NativePlayer.test = true;
+  addTearDown(() => NativePlayer.test = false);
+  return true;
+}
+
+Future<File?> localPlaylist() async {
+  if (!startMpv()) return null;
+  final supplied = Platform.environment['VEIL_HLS_SAMPLE'];
+  if (supplied != null) return File(supplied).absolute;
   final folder = await Directory.systemTemp.createTemp('veil-hls-');
   addTearDown(() => folder.delete(recursive: true));
   final playlist = File('${folder.path}/sample.m3u8');
@@ -109,10 +117,7 @@ void main() {
     () async {
       final sample = await localPlaylist();
       if (sample == null) return;
-      MediaKit.ensureInitialized();
-      NativePlayer.test = true;
       final backend = _DelayedDuration()..register();
-      addTearDown(() => NativePlayer.test = false);
       final controller = PlaybackController.file(sample);
       addTearDown(controller.dispose);
       await controller.initialize().timeout(const Duration(seconds: 10));
@@ -136,17 +141,12 @@ void main() {
       await controller.play();
       await waitForPosition(2);
       expect(backend.seeks, isEmpty);
-      final late = Completer<Duration>();
-      controller.watchLength(
-        backend.durations(controller.dataSource),
-        onLength: (target) {
-          if (target != null && !late.isCompleted) late.complete(target);
-        },
-      );
-      final requested = await late.future.timeout(const Duration(seconds: 4));
+      controller.watchLength(backend.durations(controller.playerId!));
+      for (int i = 0; i < 40 && backend.seeks.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
       expect(controller.value.duration.inSeconds, greaterThanOrEqualTo(15));
-      expect(requested, controller.value.duration * .5);
-      await controller.userSeek(requested);
+      final requested = controller.value.duration * .5;
       await waitForPosition(requested.inSeconds);
       expect(backend.seeks, [requested]);
       await controller.userSeek(Duration.zero);
@@ -158,4 +158,90 @@ void main() {
       expect((await backend.getPosition(backend.id)).inSeconds, lessThan(2));
     },
   );
+
+  test('paused HLS seeks in both directions with a second copy open', () async {
+    final sample = await localPlaylist();
+    if (sample == null) return;
+    final backend = DesktopVideo.headless()..register();
+    final c = PlaybackController.file(sample);
+    final other = PlaybackController.file(sample);
+    addTearDown(c.dispose);
+    addTearDown(other.dispose);
+    await c.initialize();
+    await other.initialize();
+    final id = c.playerId!;
+    expect(id, isNot(other.playerId));
+    c.watchLength(backend.durations(id));
+    await c.play();
+    await Future<void>.delayed(const Duration(milliseconds: 850));
+    await c.pause();
+    for (final n in [12, 4]) {
+      final target = Duration(seconds: n);
+      await c.userSeek(target);
+      for (int i = 0; i < 30 && c.confirming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      final decoder = await backend.getPosition(id);
+      expect(c.confirming, isFalse);
+      expect(c.playing, isFalse);
+      expect((decoder - target).inMilliseconds.abs(), lessThan(1100));
+      expect((c.current - decoder).inMilliseconds.abs(), lessThan(1100));
+      expect((await backend.getPosition(other.playerId!)).inSeconds, 0);
+    }
+  });
+
+  for (final status in [401, 403, 404, 302]) {
+    test('playlist open failure with HTTP $status', () async {
+      if (!startMpv()) return;
+      // Both mpv and Dart must reach the same loopback server. The widget
+      // binding otherwise replaces the Dart request with a synthetic 400.
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var probes = 0;
+      var gets = 0;
+      server.listen((r) async {
+        expect(r.uri.path, '/blocked.m3u8');
+        if (r.method == 'HEAD') {
+          probes++;
+          expect(r.headers.value('cookie'), isNull);
+          expect(r.headers.value('authorization'), isNull);
+          expect(r.headers.value('user-agent'), 'VeilTest');
+          r.response.statusCode = status;
+          if (status == 302) r.response.headers.set('location', '/other');
+        } else {
+          gets++;
+          r.response.statusCode = status == 302 ? 404 : status;
+        }
+        await r.response.close();
+      });
+      DesktopVideo.headless().register();
+      final c = PlaybackController(
+        Uri.parse('http://127.0.0.1:${server.port}/blocked.m3u8'),
+        httpHeaders: const {
+          'User-Agent': 'VeilTest',
+          'Cookie': 'test=local',
+          'Authorization': 'test',
+        },
+      );
+      addTearDown(c.dispose);
+      final denied = status == 401 || status == 403;
+      await expectLater(
+        c.initialize(timeout: const Duration(seconds: 6)),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.message,
+            'category',
+            denied ? equals('access_denied') : isNot('access_denied'),
+          ),
+        ),
+      );
+      expect(c.phase, PlaybackPhase.failed);
+      expect(c.value.errorDescription == 'access_denied', denied);
+      expect(gets, greaterThan(0));
+      expect(probes, lessThanOrEqualTo(1));
+    });
+  }
 }

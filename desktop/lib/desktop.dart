@@ -70,10 +70,10 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   final List<String> args;
   final video = DesktopVideo();
   @override
-  Future<List<int>> heights(String url) async => video.heights(url);
+  Future<List<int>> heights(int playerId) async => video.heights(playerId);
   @override
-  Future<bool> chooseHeight(String url, int height) =>
-      video.choose(url, height);
+  Future<bool> chooseHeight(int playerId, int height) =>
+      video.choose(playerId, height);
   late final SettingsStore store;
   late final WebSession web;
   Timer? _resize;
@@ -223,10 +223,10 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   }
 
   @override
-  Future<bool> seekWithoutLength(String url, Duration to) =>
-      video.seekWithoutLength(url, to);
+  Future<bool> seekWithoutLength(int playerId, Duration to) =>
+      video.seekWithoutLength(playerId, to);
   @override
-  Stream<Duration> durations(String url) => video.durations(url);
+  Stream<Duration> durations(int playerId) => video.durations(playerId);
   @override
   Future<void> fullscreen(bool enabled) => windowManager.setFullScreen(enabled);
   @override

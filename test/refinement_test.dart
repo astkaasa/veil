@@ -344,12 +344,18 @@ void main() {
       final media = FakeMedia();
       VideoPlayerPlatform.instance = media;
       history['one'] = 12000;
+      media.position = const Duration(seconds: 12);
       await t.pumpWidget(
         MaterialApp(home: Scaffold(body: Movie(movie(), history))),
       );
       await t.pumpAndSettle();
       final state = t.state<MovieState>(find.byType(Movie));
+      await t.pump(const Duration(milliseconds: 200));
+      await t.pump();
       await tap(t, find.textContaining('从头播放'));
+      expect(history['one'], 12000);
+      media.position = Duration.zero;
+      await t.pump(const Duration(milliseconds: 200));
       expect(media.positions.last, Duration.zero);
       expect(history.containsKey('one'), false);
       state.pause();

@@ -1,0 +1,225 @@
+import 'dart:async';
+
+/// A percentage needs a timeline. Absolute timestamps can be attempted earlier.
+typedef _SeekRequest = ({Duration offset, double? fraction, bool manual});
+
+enum SeekPhase { idle, waiting, sending, confirming }
+
+enum ClockSample { stale, progress, manual, resume }
+
+/// One writer for resume, keyboard, timeline, chapters and drag previews.
+/// Only a decoder sample can confirm a request. Sending it never moves the clock.
+class PlaybackSeeks {
+  PlaybackSeeks({
+    required this.send,
+    required this.changed,
+    required this.failed,
+    required this.canSend,
+    required this.position,
+    required this.duration,
+  });
+
+  final Future<bool> Function(Duration, bool) send;
+  final void Function() changed;
+  final void Function(Duration target) failed;
+  final bool Function() canSend;
+  final Duration Function() position, duration;
+
+  _SeekRequest? _next;
+  _Landing? _landing;
+  Completer<void>? _batch;
+  Timer? _check;
+  _Deadline? _deadline;
+  bool _closed = false;
+  bool unavailable = false;
+  int revision = 0;
+
+  bool get _known => duration() > Duration.zero;
+  // Derive the phase from the owned work so flags cannot contradict it.
+  SeekPhase get phase {
+    if (_batch != null) return SeekPhase.sending;
+    if (_landing != null) return SeekPhase.confirming;
+    return _next == null ? SeekPhase.idle : SeekPhase.waiting;
+  }
+
+  bool get pending => _next != null;
+  Duration get target => _next != null && _next!.fraction == null
+      ? _next!.offset
+      : _landing?.target ?? position();
+
+  Future<void> step(Duration delta) {
+    final base = _next;
+    final offset = (base?.offset ?? target) + delta;
+    return _submit((
+      offset: base?.fraction == null && offset.isNegative
+          ? Duration.zero
+          : offset,
+      fraction: base?.fraction,
+      manual: true,
+    ));
+  }
+
+  Future<void> seek(Duration offset, {bool manual = true}) =>
+      _submit((offset: offset, fraction: null, manual: manual));
+
+  void fraction(double f) {
+    unawaited(
+      _submit((offset: Duration.zero, fraction: f.clamp(0, 1), manual: true)),
+    );
+  }
+
+  Future<void> _submit(_SeekRequest request) {
+    if (_closed) return Future.value();
+    _clearLanding();
+    unavailable = false;
+    _next = request;
+    if (!_known) _deadline ??= _Deadline(this);
+    changed();
+    return flush();
+  }
+
+  // Preserve an outstanding gesture and its original deadline when switching
+  // quality. In-flight callbacks on the old player cannot update the new one.
+  void inherit(PlaybackSeeks old) {
+    final last = old._landing;
+    _next =
+        old._next ??
+        (last == null
+            ? null
+            : (offset: last.target, fraction: null, manual: last.manual));
+    _deadline = old._deadline;
+    _deadline?.owner = this;
+    old._deadline = null;
+  }
+
+  void _expire() {
+    _deadline = null;
+    _next = null;
+    unavailable = true;
+    changed();
+  }
+
+  void _clearDeadline() {
+    _deadline?.timer.cancel();
+    _deadline = null;
+  }
+
+  /// All overlapping callers finish together, after the latest dispatch.
+  Future<void> flush() {
+    if (_closed || !canSend()) return Future.value();
+    if (_known) {
+      _clearDeadline();
+      if (unavailable) {
+        unavailable = false;
+        changed();
+      }
+    }
+    if (_batch != null) return _batch!.future;
+    if (_next == null || (!_known && _next!.fraction != null))
+      return Future.value();
+    final done = _batch = Completer<void>();
+    unawaited(_drain(done));
+    return done.future;
+  }
+
+  Future<void> _drain(Completer<void> done) async {
+    try {
+      while (!_closed && _next != null && canSend()) {
+        final request = _next!;
+        final known = _known;
+        if (!known && request.fraction != null) break;
+        final raw = duration() * (request.fraction ?? 0) + request.offset;
+        final to = raw.isNegative
+            ? Duration.zero
+            : known && raw > duration()
+            ? duration()
+            : raw;
+        final origin = position();
+        revision++;
+        bool accepted;
+        try {
+          accepted = await send(to, known);
+        } catch (_) {
+          if (!_closed && _next == request) {
+            _next = null;
+            _clearDeadline();
+            failed(to);
+          }
+          continue;
+        }
+        if (_closed || _next != request) continue;
+        if (!accepted) {
+          if (!known && _known) continue;
+          break;
+        }
+        _next = null;
+        _clearDeadline();
+        _landing = _Landing(origin, to, request.manual);
+        _check = Timer(const Duration(seconds: 3), () {
+          _clearLanding();
+          changed();
+          failed(to);
+        });
+      }
+    } finally {
+      _batch = null;
+      revision++;
+      if (!_closed) changed();
+      done.complete();
+    }
+  }
+
+  ClockSample classify(Duration sample, bool playing) {
+    if (phase == SeekPhase.sending || _closed) return ClockSample.stale;
+    final landing = _landing;
+    if (landing == null) return ClockSample.progress;
+    if (!landing.matches(sample, playing)) return ClockSample.stale;
+    _clearLanding();
+    return landing.manual ? ClockSample.manual : ClockSample.resume;
+  }
+
+  void _clearLanding() {
+    _check?.cancel();
+    _landing = null;
+  }
+
+  void cancel() {
+    revision++;
+    _next = null;
+    _clearDeadline();
+    _clearLanding();
+  }
+
+  void dispose() {
+    _closed = true;
+    cancel();
+  }
+}
+
+class _Deadline {
+  _Deadline(this.owner) {
+    timer = Timer(const Duration(seconds: 8), () => owner._expire());
+  }
+  PlaybackSeeks owner;
+  late final Timer timer;
+}
+
+class _Landing {
+  _Landing(this.origin, this.target, this.manual);
+  final Duration origin, target;
+  final bool manual;
+  Duration? _previous;
+  bool matches(Duration sample, bool playing) {
+    if (sample == target) return true;
+    final error = (sample - target).abs();
+    if (error >= (target - origin).abs()) return false;
+    if (error <= const Duration(seconds: 1)) return true;
+    final previous = _previous;
+    _previous = sample;
+    if (previous == null || error >= (sample - origin).abs()) return false;
+    // HLS keyframes can be imprecise. A paused decoder may stay at one frame.
+    return playing
+        ? sample > previous && sample - previous < const Duration(seconds: 2)
+        : sample == previous;
+  }
+}

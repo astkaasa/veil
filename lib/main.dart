@@ -161,10 +161,14 @@ class _TabsState extends State<HomeTabs> {
 
   int? personal;
   PageVisit? search;
-  final searchKey = GlobalKey<ReaderState>();
+  var searchKey = GlobalKey<ReaderState>();
 
   void showSearch(PageVisit visit) {
-    setState(() => search = visit);
+    // Edits replace this one result page. The originating tab remains parked.
+    setState(() {
+      searchKey = GlobalKey<ReaderState>();
+      search = visit;
+    });
   }
 
   void closeSearch() {
@@ -256,8 +260,9 @@ class _TabsState extends State<HomeTabs> {
 
   @override
   Widget build(BuildContext context) {
-    final site = current ~/ 4;
     final visit = search;
+    final site = visit == null ? current ~/ 4 : siteOf(Uri.parse(visit.url));
+    final sameSite = site == current ~/ 4;
     final index = personal == null ? current : personal! + 4;
     // Only update the outgoing and incoming tabs. Keep scroll controllers
     // and pagination alive without rebuilding every hidden list.
@@ -326,9 +331,9 @@ class _TabsState extends State<HomeTabs> {
         setState(() => personal = null);
       },
       child: AdaptiveShell(
-        index: personal ?? current % 4,
+        index: personal ?? (sameSite ? current % 4 : last[site]),
         select: (v) {
-          if (search != null && v == current % 4) {
+          if (search != null && sameSite && v == current % 4) {
             closeSearch();
           } else if (search == null && personal == null && v < 4) {
             roots[current].currentState?.root(site, v);
@@ -371,6 +376,7 @@ class _TabsState extends State<HomeTabs> {
               Reader(
                 visit.url,
                 key: searchKey,
+                onSearch: showSearch,
                 loader: widget.loader,
                 visit: visit,
               ),
