@@ -6,7 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:video_player/video_player.dart' show VideoPlayerValue;
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
-import 'platform.dart';
+import 'catalog.dart';
+import 'media_session.dart';
 import 'playback_seeks.dart';
 
 enum PlaybackPhase { creating, ready, failed, disposed }
@@ -40,6 +41,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     : super(const VideoPlayerValue(duration: Duration.zero));
 
   final DataSource _source;
+  MediaSession? _session;
   final bool _mix;
   String get dataSource => _source.uri!;
   final _backend = VideoPlayerPlatform.instance;
@@ -54,7 +56,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
   StreamSubscription<VideoEvent>? _events;
   StreamSubscription<Duration>? _lengths;
   Timer? _clock, _opening;
-  bool _reading = false;
+  Future<Duration?>? _reading;
   bool _requested = false;
   int _intent = 0;
 
@@ -79,18 +81,12 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     position: () => current,
     duration: () => value.duration,
     canSend: () => _live && (active?.call() ?? true),
+    sample: () => position,
     send: (to, known) async {
-      try {
-        final operation = known
-            ? _backend.seekTo(_id!, to).then((_) => true)
-            : host.seekWithoutLength(_id!, to);
-        return await _untilReleased(operation, const Duration(seconds: 3)) ??
-            false;
-      } on TimeoutException catch (error) {
-        // A late native command must not be able to move a later session.
-        _fail(error);
-        return false;
-      }
+      final operation = known
+          ? _backend.seekTo(_id!, to).then((_) => true)
+          : host.seekWithoutLength(_id!, to);
+      return await _untilReleased(operation) ?? false;
     },
     failed: (to) => onSeekFailure?.call(to),
     changed: () {
@@ -122,9 +118,11 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     if (_phase != PlaybackPhase.creating) return;
     await _backend.setMixWithOthers(_mix);
     if (_phase != PlaybackPhase.creating) return;
+    final source = await _nativeSource();
+    if (_phase != PlaybackPhase.creating) return;
     final id = await _backend.createWithOptions(
       VideoCreationOptions(
-        dataSource: _source,
+        dataSource: source,
         viewType: VideoViewType.textureView,
       ),
     );
@@ -135,6 +133,31 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     }
     _id = id;
     _events = _backend.videoEventsFor(id).listen(_event, onError: _fail);
+  }
+
+  Future<DataSource> _nativeSource() async {
+    final uri = Uri.parse(dataSource);
+    final site = siteOf(
+      Uri.tryParse(_source.httpHeaders['Referer'] ?? '') ?? Uri(),
+    );
+    if (!mediaDestination(site, uri) || !host.mediaSession(site))
+      return _source;
+    final session = await MediaSession.open(
+      uri,
+      allowed: (url) => mediaDestination(site, url),
+      cookies: host.mediaCookies,
+      headers: _source.httpHeaders,
+    );
+    if (_phase != PlaybackPhase.creating) {
+      session.close();
+      return _source;
+    }
+    _session = session;
+    return DataSource(
+      sourceType: DataSourceType.network,
+      uri: session.local.toString(),
+      formatHint: _source.formatHint,
+    );
   }
 
   void _event(VideoEvent event) {
@@ -246,14 +269,15 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
   }
 
   // Stop waiting for unresponsive handles immediately on disposal. Platform
-  // work itself is not cancellable, so a timed-out command retires the handle.
+  // work can still finish later. Seek serialization is owned by PlaybackSeeks.
   final _pending = <void Function()>{};
-  Future<T?> _untilReleased<T>(Future<T> operation, Duration limit) async {
+  Future<T?> _untilReleased<T>(Future<T> operation, [Duration? limit]) async {
     final stop = Completer<T?>();
     void cancel() => stop.complete(null);
     _pending.add(cancel);
     try {
-      return await Future.any<T?>([operation, stop.future]).timeout(limit);
+      final pending = Future.any<T?>([operation, stop.future]);
+      return await (limit == null ? pending : pending.timeout(limit));
     } finally {
       _pending.remove(cancel);
     }
@@ -302,10 +326,13 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     });
   }
 
-  Future<Duration?> get position async {
-    if (!_live || _reading || seeks.phase == SeekPhase.sending) return null;
+  Future<Duration?> get position {
+    if (!_live || seeks.phase == SeekPhase.sending) return Future.value();
+    return _reading ??= _readPosition().whenComplete(() => _reading = null);
+  }
+
+  Future<Duration?> _readPosition() async {
     final revision = seeks.revision;
-    _reading = true;
     Duration actual;
     try {
       final sample = await _untilReleased(
@@ -316,8 +343,6 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
       actual = sample;
     } catch (_) {
       return null;
-    } finally {
-      _reading = false;
     }
     if (!_live || revision != seeks.revision || actual.isNegative) return null;
     final sample = seeks.classify(actual, value.isPlaying);
@@ -340,6 +365,8 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
   Future<void> _release() async {
     final id = _id;
     _id = null;
+    _session?.close();
+    _session = null;
     for (final cancel in _pending) {
       cancel();
     }

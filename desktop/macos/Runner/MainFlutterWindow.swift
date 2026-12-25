@@ -63,6 +63,22 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate, WKUIDelegate, NSWindowD
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(nil); return }
       switch call.method {
+      case "mediaCookies":
+        guard let raw = call.arguments as? String, let url = URL(string: raw),
+              url.scheme == "https", let host = url.host?.lowercased() else { result(nil); return }
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+          let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/"
+          let matching = cookies.filter { cookie in
+            let domain = cookie.domain.lowercased()
+            let scoped = domain.hasPrefix(".")
+              ? host == String(domain.dropFirst()) || host.hasSuffix(domain)
+              : host == domain
+            let prefix = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
+            return scoped && (cookie.expiresDate ?? .distantFuture) > Date()
+              && (path == cookie.path || path.hasPrefix(prefix))
+          }.sorted { $0.path.count > $1.path.count }
+          result(HTTPCookie.requestHeaderFields(with: matching)["Cookie"])
+        }
       case "showSite":
         guard self.panel == nil, let args = call.arguments as? [String], args.count == 2,
               let url = URL(string: args[0]), let site = self.siteOf(url) else {

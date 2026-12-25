@@ -10,7 +10,7 @@ import 'package:veil/catalog.dart';
 import 'package:veil/prefs.dart' show privateMode;
 
 /// After a manual visit, use that site's own browser store for catalog reads.
-/// Never export cookies or infer success from a window closing.
+/// Catalog navigation stays inside the browser. Only media uses scoped cookies.
 class WebSession {
   WebSession(
     this.directory, {
@@ -210,10 +210,48 @@ class WebSession {
         uri.host == 'challenges.cloudflare.com';
   }
 
+  bool hasSession(int site) =>
+      !_disposed &&
+      !_clearing &&
+      (_sites.contains(site) || _pending.contains(site));
+
+  int _generation = 0;
+  Future<String?> mediaCookies(Uri uri) async {
+    if (_disposed ||
+        _clearing ||
+        uri.scheme != 'https' ||
+        uri.port != 443 ||
+        uri.userInfo.isNotEmpty)
+      return null;
+    final generation = _generation;
+    final String? value;
+    if (windows) {
+      await _prepare();
+      final anchor = _anchor;
+      if (anchor == null || generation != _generation) return null;
+      final cookies = await anchor.getAllCookies();
+      final now = DateTime.now();
+      cookies.removeWhere(
+        (c) =>
+            !matchesCookie(uri, c.domain, c.path) ||
+            (!c.sessionOnly && c.expires != null && !c.expires!.isAfter(now)),
+      );
+      cookies.sort((a, b) => b.path.length.compareTo(a.path.length));
+      value = cookies.map((c) => '${c.name}=${c.value}').join('; ');
+    } else {
+      value = await _channel.invokeMethod<String>(
+        'mediaCookies',
+        uri.toString(),
+      );
+    }
+    return _disposed || generation != _generation ? null : value;
+  }
+
   bool _clearing = false;
   Future<void> clear() async {
     if (_busy || _disposed || _clearing) throw StateError('Browser busy');
     _clearing = true;
+    _generation++;
     try {
       await _queue;
       if (windows) {
@@ -456,4 +494,19 @@ class WebSession {
        !document.querySelector('.thumbnail,.video-item,.video-card,#player,video[controls],.videoBox,.videoblock,.mainChannels,.modelLi')) return null;
     return JSON.stringify({url:location.href,agent:navigator.userAgent,html:document.documentElement.outerHTML});
   })()''';
+}
+
+// WebView2 marks domain cookies with a leading dot. Host-only cookies must
+// never be widened to subdomains. Only TLS destinations are eligible.
+bool matchesCookie(Uri uri, String domain, String path) {
+  final d = domain.toLowerCase();
+  if (uri.scheme != 'https' || d.isEmpty || d == '.') return false;
+  final host = d.startsWith('.')
+      ? uri.host == d.substring(1) || uri.host.endsWith(d)
+      : uri.host == d;
+  final p = uri.path.isEmpty ? '/' : uri.path;
+  return host &&
+      (path.isEmpty ||
+          p == path ||
+          p.startsWith(path.endsWith('/') ? path : '$path/'));
 }

@@ -1023,17 +1023,38 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       info = {'error': 'engine'};
     }
     if (!mounted || ticket != requestId || page != p) return;
-    // Closing a desktop site window is not a request to reopen the exact
-    // same failed URL. The WebView owns its session, not the HLS decoder.
+    // A manual visit can renew credentials without changing the media URL.
+    // Keep retries explicit so closing the window cannot trigger a loop.
     final current = movie.currentState;
     if (host.desktop &&
         current != null &&
         (current.failed || current.video?.value.hasError == true) &&
         (info?['agent'] == null || info?['agent'] == p.agent) &&
         info?['url'] == current.video?.dataSource) {
-      notify(
-        current.accessDenied ? '此视频需要站点会话，请在站点播放器中观看' : '播放源未变化，请刷新播放源后重试',
-      );
+      if (host.mediaSession(site)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('播放源未变化，可使用当前站点会话重试'),
+            action: SnackBarAction(
+              label: '重试',
+              onPressed: () {
+                if (mounted &&
+                    ticket == requestId &&
+                    page == p &&
+                    movie.currentState == current) {
+                  unawaited(
+                    current.load(current.quality, current.resumePosition),
+                  );
+                }
+              },
+            ),
+          ),
+        );
+      } else {
+        notify(
+          current.accessDenied ? '此视频需要站点会话，请在站点播放器中观看' : '播放源未变化，请刷新播放源后重试',
+        );
+      }
       return;
     }
     if (!acceptStream(p, info)) {

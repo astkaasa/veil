@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -23,6 +24,8 @@ abstract class VeilPlatform {
   Future<List<int>> heights(int playerId);
   Future<bool> chooseHeight(int playerId, int height);
   Future<String?> cookies(String url);
+  bool mediaSession(int site) => false;
+  Future<String?> mediaCookies(Uri url) async => null;
   String? userAgent(String url) => null;
   Future<bool> verify(String url);
   Future<void> browser(String url);
@@ -48,6 +51,11 @@ class AndroidPlatform extends VeilPlatform {
 
   @override
   Future<void> clearSites() => bridge.invokeMethod<void>('clearSites');
+  @override
+  bool mediaSession(int site) => Platform.isAndroid;
+  @override
+  Future<String?> mediaCookies(Uri url) =>
+      bridge.invokeMethod<String>('mediaCookies', url.toString());
   @override
   Stream<Duration> durations(int playerId) {
     // Probe early for TIME_UNSET, then back off. A known duration may still

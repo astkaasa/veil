@@ -3,7 +3,7 @@ import 'dart:async';
 /// A percentage needs a timeline. Absolute timestamps can be attempted earlier.
 typedef _SeekRequest = ({Duration offset, double? fraction, bool manual});
 
-enum SeekPhase { idle, waiting, sending, confirming }
+enum SeekPhase { idle, waiting, sending, confirming, recovering }
 
 enum ClockSample { stale, progress, manual, resume }
 
@@ -12,6 +12,7 @@ enum ClockSample { stale, progress, manual, resume }
 class PlaybackSeeks {
   PlaybackSeeks({
     required this.send,
+    required this.sample,
     required this.changed,
     required this.failed,
     required this.canSend,
@@ -20,6 +21,7 @@ class PlaybackSeeks {
   });
 
   final Future<bool> Function(Duration, bool) send;
+  final Future<Duration?> Function() sample;
   final void Function() changed;
   final void Function(Duration target) failed;
   final bool Function() canSend;
@@ -31,12 +33,16 @@ class PlaybackSeeks {
   Timer? _check;
   _Deadline? _deadline;
   bool _closed = false;
+  int _generation = 0;
+  bool _recovering = false;
+  bool get recovering => _recovering;
   bool unavailable = false;
   int revision = 0;
 
   bool get _known => duration() > Duration.zero;
   // Derive the phase from the owned work so flags cannot contradict it.
   SeekPhase get phase {
+    if (recovering) return SeekPhase.recovering;
     if (_batch != null) return SeekPhase.sending;
     if (_landing != null) return SeekPhase.confirming;
     return _next == null ? SeekPhase.idle : SeekPhase.waiting;
@@ -72,8 +78,10 @@ class PlaybackSeeks {
     if (_closed) return Future.value();
     _clearLanding();
     unavailable = false;
+    _generation++;
     _next = request;
-    if (!_known) _deadline ??= _Deadline(this);
+    if (recovering) failed(request.offset);
+    if (!_known || recovering) _deadline ??= _Deadline(this);
     changed();
     return flush();
   }
@@ -95,7 +103,7 @@ class PlaybackSeeks {
   void _expire() {
     _deadline = null;
     _next = null;
-    unavailable = true;
+    unavailable = !_known;
     changed();
   }
 
@@ -106,7 +114,7 @@ class PlaybackSeeks {
 
   /// All overlapping callers finish together, after the latest dispatch.
   Future<void> flush() {
-    if (_closed || !canSend()) return Future.value();
+    if (_closed || recovering || !canSend()) return Future.value();
     if (_known) {
       _clearDeadline();
       if (unavailable) {
@@ -137,8 +145,26 @@ class PlaybackSeeks {
         final origin = position();
         revision++;
         bool accepted;
+        final command = Future.sync(() => send(to, known));
         try {
-          accepted = await send(to, known);
+          accepted = await command.timeout(const Duration(seconds: 3));
+        } on TimeoutException {
+          if (_closed || _next == null) break;
+          // Release UI waiters but retain the single native writer. The
+          // command may still succeed. Never race it with another seek.
+          _recovering = true;
+          final lateLanding = _next == request
+              ? _Landing(origin, to, request.manual)
+              : null;
+          if (lateLanding != null) {
+            _next = null;
+            _clearDeadline();
+          } else {
+            _deadline ??= _Deadline(this);
+          }
+          failed(to);
+          unawaited(_recover(command, lateLanding));
+          break;
         } catch (_) {
           if (!_closed && _next == request) {
             _next = null;
@@ -154,12 +180,7 @@ class PlaybackSeeks {
         }
         _next = null;
         _clearDeadline();
-        _landing = _Landing(origin, to, request.manual);
-        _check = Timer(const Duration(seconds: 3), () {
-          _clearLanding();
-          changed();
-          failed(to);
-        });
+        _confirm(_Landing(origin, to, request.manual));
       }
     } finally {
       _batch = null;
@@ -169,11 +190,51 @@ class PlaybackSeeks {
     }
   }
 
+  void _confirm(_Landing landing) {
+    _landing = landing;
+    _check = Timer(const Duration(seconds: 3), () async {
+      // Sample even when paused. An imprecise final position still
+      // belongs on the clock, but does not confirm an unrelated target.
+      landing.finalRead = true;
+      await sample();
+      if (_landing != landing) return;
+      _clearLanding();
+      changed();
+      failed(landing.target);
+    });
+  }
+
+  Future<void> _recover(Future<bool> command, _Landing? landing) async {
+    final generation = _generation;
+    var accepted = false;
+    try {
+      accepted = await command;
+    } catch (_) {
+      // The user has already been notified of the slow seek.
+    }
+    if (_closed) return;
+    _recovering = false;
+    revision++;
+    if (accepted &&
+        generation == _generation &&
+        _next == null &&
+        landing != null)
+      _confirm(landing);
+    changed();
+    if (_next != null) {
+      await flush();
+    } else {
+      await sample();
+    }
+  }
+
   ClockSample classify(Duration sample, bool playing) {
     if (phase == SeekPhase.sending || _closed) return ClockSample.stale;
     final landing = _landing;
     if (landing == null) return ClockSample.progress;
-    if (!landing.matches(sample, playing)) return ClockSample.stale;
+    if (!landing.matches(sample, playing)) {
+      return landing.finalRead ? ClockSample.progress : ClockSample.stale;
+    }
     _clearLanding();
     return landing.manual ? ClockSample.manual : ClockSample.resume;
   }
@@ -184,6 +245,7 @@ class PlaybackSeeks {
   }
 
   void cancel() {
+    _generation++;
     revision++;
     _next = null;
     _clearDeadline();
@@ -209,10 +271,17 @@ class _Landing {
   final Duration origin, target;
   final bool manual;
   Duration? _previous;
+  bool finalRead = false;
   bool matches(Duration sample, bool playing) {
     if (sample == target) return true;
     final error = (sample - target).abs();
-    if (error >= (target - origin).abs()) return false;
+    if (sample == origin) return false;
+    final distance = (target - origin).abs();
+    if (distance <= const Duration(seconds: 1) &&
+        error <= const Duration(seconds: 1) &&
+        (target > origin) == (sample > origin))
+      return true;
+    if (error >= distance) return false;
     if (error <= const Duration(seconds: 1)) return true;
     final previous = _previous;
     _previous = sample;

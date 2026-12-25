@@ -7,6 +7,19 @@ final class Sites {
     private static final String[] ADS = {"trafficjunky.net","trafficjunky.com","exoclick.com",
         "exosrv.com","juicyads.com","popads.net","doubleclick.net","adsterra.com","ero-advertising.com"};
 
+    static boolean media(String url) {
+        if (index(url) >= 0) return true;
+        try {
+            URI uri = URI.create(url);
+            String h = uri.getHost();
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || h == null ||
+                uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443)) return false;
+            h = h.toLowerCase(Locale.ROOT);
+            return h.equals("phncdn.com") || h.endsWith(".phncdn.com")
+                || h.equals("surrit.com") || h.endsWith(".surrit.com");
+        } catch (RuntimeException invalid) { return false; }
+    }
+
     static int index(String url) {
         if (url == null) return -1;
         try {

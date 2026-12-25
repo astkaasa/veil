@@ -29,12 +29,18 @@ fi
 cd desktop
 flutter --version
 flutter pub get
-flutter test --no-pub
 flutter build macos --release --no-pub
 app="$PWD/build/macos/Build/Products/Release/veil.app"
 test -x "$app/Contents/MacOS/veil"
 test -d "$app/Contents/Frameworks/App.framework"
 test -d "$app/Contents/Frameworks/FlutterMacOS.framework"
+mpv=$(find "$app/Contents/Frameworks" -type f \( -iname Mpv -o -iname 'libmpv*.dylib' \) -print | sed -n '1p')
+if [[ -n "$mpv" ]]; then
+  export LIBMPV_LIBRARY_PATH="$mpv"
+  export DYLD_FRAMEWORK_PATH="$app/Contents/Frameworks${DYLD_FRAMEWORK_PATH:+:$DYLD_FRAMEWORK_PATH}"
+fi
+if command -v ffmpeg >/dev/null; then export VEIL_REQUIRE_HLS=1; fi
+flutter test --no-pub
 if [[ -n "$identity" ]]; then
   # Sign nested code inside out before sealing the app with its sandbox entitlements.
   while IFS= read -r -d '' item; do
@@ -56,7 +62,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/image"
 ditto "$app" "$tmp/image/Veil.app"
 ln -s /Applications "$tmp/image/Applications"
-file="Veil-3.1.7-macOS-${archs// /-}.dmg"
+file="Veil-3.1.8-macOS-${archs// /-}.dmg"
 hdiutil create -volname Veil -srcfolder "$tmp/image" -format UDZO "$tmp/$file"
 if [[ -n "$profile" ]]; then
   codesign --force --timestamp --sign "$identity" "$tmp/$file"

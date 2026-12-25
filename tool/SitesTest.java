@@ -16,6 +16,11 @@ public class SitesTest {
         assert !Sites.challenge("https://challenges.cloudflare.com.evil.test/");
         assert Sites.manifest("https://stream.surrit.com/id/playlist.m3u8?token=test");
         for(String src:new String[]{"https://surrit.com.fake.org/main.m3u8","https://surrit.com/a/preview.m3u8","https://surrit.com/a/preview.mp4","http://surrit.com/movie.m3u8","https://foo@surrit.com/movie.m3u8","https://surrit.com/ads/main.m3u8"}) assert !Sites.manifest(src);
+        assert Sites.media("https://a.phncdn.com/clip");
+        assert Sites.media("https://surrit.com/video.ts");
+        assert !Sites.media("https://surrit.com.invalid/clip");
+        assert !Sites.media("http://surrit.com/clip");
+        assert !Sites.media("https://user@surrit.com/clip");
         assert Sites.ad("a.exoclick.com");
         assert !Sites.ad("notexoclick.com");
     }

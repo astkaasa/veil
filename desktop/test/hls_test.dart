@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:veil/playback_controller.dart';
+import 'package:veil/media_session.dart';
 import 'package:veil_desktop/video.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -189,6 +190,98 @@ void main() {
       expect((await backend.getPosition(other.playerId!)).inSeconds, 0);
     }
   });
+
+  test(
+    'real HLS follows a redirect and checks each segment separately',
+    () async {
+      final sample = await localPlaylist();
+      if (sample == null) return;
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final site = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final cdn = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => site.close(force: true));
+      addTearDown(() => cdn.close(force: true));
+      final origin = Uri.parse('http://127.0.0.1:${site.port}/start.m3u8');
+      final playlist = Uri.parse(
+        'http://127.0.0.1:${cdn.port}/media/main.m3u8',
+      );
+      final observed = <String>{};
+      final errors = <String>[];
+      bool authorized(HttpRequest r, String expected) {
+        if (r.headers.value('cookie') != expected ||
+            r.headers.value('authorization') != null) {
+          errors.add(r.uri.path);
+          r.response.statusCode = 403;
+          r.response.close();
+          return false;
+        }
+        observed.add(expected);
+        return true;
+      }
+
+      final segments = <String, File>{};
+      final body = (await sample.readAsLines())
+          .map((line) {
+            if (line.isEmpty || line.startsWith('#')) return line;
+            final key = 'clip${segments.length}.ts';
+            segments['/media/$key'] = File.fromUri(sample.uri.resolve(line));
+            return key;
+          })
+          .join('\n');
+      site.listen((r) async {
+        if (!authorized(r, 'site=one')) return;
+        r.response.statusCode = 302;
+        r.response.headers.set('location', playlist.toString());
+        await r.response.close();
+      });
+      cdn.listen((r) async {
+        if (!authorized(
+          r,
+          r.uri.path == playlist.path ? 'cdn=two' : 'segment=three',
+        ))
+          return;
+        if (r.uri.path == playlist.path) {
+          r.response.write('$body\n');
+        } else {
+          final file = segments[r.uri.path];
+          if (file == null) {
+            r.response.statusCode = 404;
+          } else {
+            await r.response.addStream(file.openRead());
+          }
+        }
+        await r.response.close();
+      });
+      final session = await MediaSession.open(
+        origin,
+        allowed: (u) =>
+            u.origin == origin.origin || u.origin == playlist.origin,
+        headers: const {
+          'Cookie': 'must-not-pass',
+          'Authorization': 'must-not-pass',
+        },
+        cookies: (u) async => u.port == site.port
+            ? 'site=one'
+            : u.path.endsWith('.ts')
+            ? 'segment=three'
+            : 'cdn=two',
+      );
+      addTearDown(session.close);
+      DesktopVideo.headless().register();
+      final c = PlaybackController(session.local);
+      addTearDown(c.dispose);
+      await c.initialize();
+      await c.play();
+      for (var n = 0; n < 50 && c.current.inMilliseconds < 500; n++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(c.current.inMilliseconds, greaterThanOrEqualTo(500));
+      expect(observed, {'site=one', 'cdn=two', 'segment=three'});
+      expect(errors, isEmpty);
+    },
+  );
 
   for (final status in [401, 403, 404, 302]) {
     test('playlist open failure with HTTP $status', () async {

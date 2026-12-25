@@ -112,4 +112,43 @@ void main() {
     expect(controller.value.isCompleted, isFalse);
     await controller.dispose();
   });
+
+  for (final ms in [20000, 20200, 21600, 21700, 23000]) {
+    testWidgets('paused 800ms jump reconciles the actual sample $ms', (
+      t,
+    ) async {
+      await open();
+      native.position = const Duration(seconds: 20);
+      await controller.position;
+      await controller.userSeek(const Duration(milliseconds: 20800));
+      native.position = Duration(milliseconds: ms);
+      await t.pump(const Duration(milliseconds: 3300));
+      expect(controller.current, native.position);
+      expect(controller.target, native.position);
+      expect(controller.confirming, isFalse);
+      expect(controller.playing, isFalse);
+      await controller.dispose();
+    });
+  }
+
+  testWidgets('slow command preserves handle and serializes latest request', (
+    t,
+  ) async {
+    await open();
+    final gate = native.seek = Completer<void>();
+    final first = controller.userSeek(target);
+    await t.pump(const Duration(milliseconds: 3100));
+    await first;
+    expect(controller.seeks.phase, SeekPhase.recovering);
+    expect(native.disposed, 0);
+    await controller.userSeek(const Duration(seconds: 50));
+    await controller.userSeek(const Duration(seconds: 60));
+    expect(native.positions, [target]);
+    gate.complete();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(native.positions.map((p) => p.inSeconds), [35, 60]);
+    expect(controller.current.inSeconds, 60);
+    expect(controller.phase, PlaybackPhase.ready);
+    await controller.dispose();
+  });
 }

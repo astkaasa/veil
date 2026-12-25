@@ -523,6 +523,44 @@ void main() {
       await close(t);
     },
   );
+  testWidgets(
+    'PiP inactive transition preserves playback and hidden stops it',
+    (t) async {
+      media.duration = known;
+      final m = await open(t);
+      inPip.value = true;
+      addTearDown(() => inPip.value = false);
+      m.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      await move(t, 6);
+      expect(m.video!.playing, isTrue);
+      expect(m.video!.current.inSeconds, 6);
+      inPip.value = false;
+      m.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      await t.pump();
+      expect(m.video!.playing, isFalse);
+      await close(t);
+    },
+  );
+
+  testWidgets('chapter time can jump without a reported duration', (t) async {
+    final direct = <Duration>[];
+    hostTest.direct = (to) async {
+      direct.add(to);
+      media.position = to;
+      return true;
+    };
+    final m = await open(t);
+    await t.tap(find.byTooltip('热点与时间跳转'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '00:17');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(direct, [const Duration(seconds: 17)]);
+    expect(m.video!.current.inSeconds, 17);
+    await close(t);
+  });
+
   const oldPoint = Duration(seconds: 45);
   testWidgets('native rejects saved seek, exit before old point', (t) async {
     VideoPlayerPlatform.instance = media = _FailSeek()..duration = known;
@@ -545,16 +583,19 @@ void main() {
     await t.pump();
     unawaited(v.userSeek(const Duration(seconds: 70)));
     await t.pump(const Duration(seconds: 22));
-    expect(v.phase, PlaybackPhase.failed);
+    expect(v.phase, PlaybackPhase.ready);
+    expect(v.seeks.recovering, isTrue);
     expect(v.confirming, isFalse);
-    expect(v.value.hasError, isTrue);
+    expect(v.value.hasError, isFalse);
     expect(hist['clock'], 8000);
     o.gate.complete();
     await slow;
     await t.pump();
+    expect(v.seeks.recovering, isFalse);
+    expect(v.current.inSeconds, 20);
     await close(t);
     expect(media.positions, [const Duration(seconds: 20)]);
-    expect(hist['clock'], 8000);
+    expect(hist['clock'], 20000);
   });
   testWidgets('paused decoder acknowledges but stays at origin', (t) async {
     media.duration = known;

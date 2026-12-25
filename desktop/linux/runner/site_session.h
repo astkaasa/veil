@@ -91,11 +91,32 @@ static void page_ready(GObject* source, GAsyncResult* result, gpointer data) {
   fl_method_call_respond_success(call, text, nullptr);
 }
 
+static void media_cookies(GObject* source, GAsyncResult* result, gpointer data) {
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  GList* cookies = webkit_cookie_manager_get_cookies_finish(
+      WEBKIT_COOKIE_MANAGER(source), result, nullptr);
+  g_autoptr(GString) header = g_string_new(nullptr);
+  for (auto* item = cookies; item; item = item->next) {
+    auto* cookie = static_cast<SoupCookie*>(item->data);
+    if (header->len) g_string_append(header, "; ");
+    g_string_append_printf(header, "%s=%s", soup_cookie_get_name(cookie), soup_cookie_get_value(cookie));
+    soup_cookie_free(cookie);
+  }
+  g_list_free(cookies);
+  g_autoptr(FlValue) value = fl_value_new_string(header->str);
+  fl_method_call_respond_success(call, value, nullptr);
+}
+
 static void site_call(FlMethodChannel*, FlMethodCall* call, gpointer) {
   const char* method = fl_method_call_get_name(call);
   auto* args = fl_method_call_get_args(call);
   const char* arg = fl_value_get_type(args) == FL_VALUE_TYPE_STRING ?
       fl_value_get_string(args) : nullptr;
+  if (!g_strcmp0(method, "mediaCookies") && arg && g_str_has_prefix(arg, "https://")) {
+    auto* manager = webkit_web_context_get_cookie_manager(webkit_web_context_get_default());
+    webkit_cookie_manager_get_cookies(manager, arg, nullptr, media_cookies, g_object_ref(call));
+    return;
+  }
   if (!g_strcmp0(method, "quit") || !g_strcmp0(method, "closePage")) {
     close_page();
     if (site_window && !g_strcmp0(method, "quit")) gtk_widget_destroy(site_window);

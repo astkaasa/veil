@@ -208,6 +208,11 @@ public class MainActivity extends FlutterActivity {
                 data.put("cacheDir",getCacheDir().getAbsolutePath());
                 result.success(data);
                 return;
+            case "mediaCookies":
+                if(clearing || !Sites.media(url)){result.success(null);return;}
+                try {result.success(CookieManager.getInstance().getCookie(url));}
+                catch(RuntimeException unavailable){result.success(null);}
+                return;
             case "clearSites":clearSites(result);return;
             case "prefs":case "watched":case "queries":save(prefs.edit().putString(call.method,url));break;
             case "secure":privacy((Boolean)call.arguments);save(prefs.edit().putBoolean("secure",secure));break;

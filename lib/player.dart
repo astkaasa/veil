@@ -404,11 +404,16 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       notices?.removeCurrentSnackBar();
       notices?.showSnackBar(
         SnackBar(
-          content: const Text('跳转失败，已保留播放进度'),
+          content: Text(v.seeks.recovering ? '定位响应较慢，已保留播放进度' : '跳转失败，已保留播放进度'),
           action: SnackBarAction(
-            label: '重试',
+            label: v.seeks.recovering ? '重新加载' : '重试',
             onPressed: () {
-              if (v.active!()) unawaited(v.userSeek(target));
+              if (!v.active!()) return;
+              if (v.seeks.recovering) {
+                unawaited(load(quality, resumePosition, autoPlay: v.playing));
+              } else {
+                unawaited(v.userSeek(target));
+              }
             },
           ),
         ),
@@ -741,7 +746,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
                             decoration: InputDecoration(
                               labelText: d > Duration.zero
                                   ? '时间 · ${time(d)}'
-                                  : '时间 · 获取时长后跳转',
+                                  : '时间 · 可尝试按秒跳转',
                               hintText: '分:秒 或 时:分:秒',
                               errorText: error,
                               isDense: true,
