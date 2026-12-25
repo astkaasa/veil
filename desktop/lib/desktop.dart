@@ -233,19 +233,15 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   @override
   Future<bool> verify(String url) async {
     if (web.busy) return false;
-    if (!await web.open(url, player: false)) {
-      await browser(url);
-      return false;
-    }
-    return true;
+    // A system browser cannot complete verification for our private profile.
+    return web.open(url, player: false);
   }
 
   @override
   Future<Map<String, String>?> sitePlayer(String url) async {
     if (web.busy) return null;
     if (!await web.open(url, player: true)) {
-      await browser(url);
-      return null;
+      return {'error': 'webview'};
     }
     return web.media;
   }

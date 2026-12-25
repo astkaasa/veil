@@ -40,7 +40,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/image"
 ditto "$app" "$tmp/image/Veil.app"
 ln -s /Applications "$tmp/image/Applications"
-file="Veil-3.1.5-macOS-${archs// /-}.dmg"
+file="Veil-3.1.6-macOS-${archs// /-}.dmg"
 hdiutil create -volname Veil -srcfolder "$tmp/image" -format UDZO "$tmp/$file"
 hdiutil verify "$tmp/$file"
 mv "$tmp/$file" "$root/$file"

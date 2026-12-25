@@ -48,8 +48,8 @@ class AndroidPlatform extends VeilPlatform {
   @override
   Stream<Duration> durations(String url) async* {
     // Media3 may initially report TIME_UNSET for a VOD playlist.
-    for (int i = 0; i < 20; i++) {
-      await Future<void>.delayed(const Duration(seconds: 1));
+    for (int i = 0; i < 24; i++) {
+      await Future<void>.delayed(Duration(milliseconds: i < 5 ? 200 : 1000));
       try {
         final millis = await tracks.invokeMethod<int>('duration', {'uri': url});
         if (millis == null) return;

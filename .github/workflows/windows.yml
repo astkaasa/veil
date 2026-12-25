@@ -19,7 +19,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Veil-Windows-x64
-          path: Veil-3.1.5-windows-x64.zip
+          path: Veil-3.1.6-windows-x64.zip
           retention-days: 3
           compression-level: 0
           if-no-files-found: error

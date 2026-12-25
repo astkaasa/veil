@@ -1,7 +1,7 @@
 part of 'player.dart';
 
 class _Controls extends StatefulWidget {
-  final VideoPlayerController video;
+  final PlaybackController video;
   final MovieState owner;
   final bool expanded;
   final VoidCallback expand;
@@ -17,7 +17,7 @@ class _Controls extends StatefulWidget {
 }
 
 class _ControlState extends State<_Controls> {
-  VideoPlayerController get v => widget.video;
+  PlaybackController get v => widget.video;
   Timer? hide, seekTimer, feedbackTimer;
   bool visible = true,
       locked = false,
@@ -87,7 +87,7 @@ class _ControlState extends State<_Controls> {
     });
   }
 
-  Timer? repeatGate, resetJump;
+  Timer? repeatGate, volumeGate;
   Duration? jumpTarget;
   bool seeking = false;
   double tapFraction = .5;
@@ -108,13 +108,18 @@ class _ControlState extends State<_Controls> {
   // A decoder can report the old position for several frames after a seek.
   // Accumulate against the requested position and keep only the newest request.
   void jump(int seconds) {
-    if (!canJump || v.value.duration <= Duration.zero) return;
+    if (!canJump) return;
+    if (!v.lengthKnown) {
+      v.deferStep(Duration(seconds: seconds));
+      banner('获取时长后跳转');
+      reveal();
+      return;
+    }
     final base = jumpTarget ?? v.value.position;
     final next = Duration(
       milliseconds: (base.inMilliseconds + seconds * 1000).clamp(0, total),
     );
     if (next == base) return;
-    resetJump?.cancel();
     jumpTarget = next;
     final delta = (next - base).inSeconds;
     banner('${delta > 0 ? '+' : ''}$delta 秒   ${clockText(next)}');
@@ -135,12 +140,7 @@ class _ControlState extends State<_Controls> {
       if (canJump) banner('跳转失败');
     } finally {
       seeking = false;
-      if (mounted && jumpTarget != null) {
-        resetJump = Timer(
-          const Duration(milliseconds: 400),
-          () => setState(() => jumpTarget = null),
-        );
-      }
+      if (mounted && jumpTarget != null) setState(() => jumpTarget = null);
     }
   }
 
@@ -181,6 +181,14 @@ class _ControlState extends State<_Controls> {
       jump(key == LogicalKeyboardKey.arrowRight ? step : -step);
     } else if (key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown) {
+      if (event is KeyRepeatEvent && volumeGate?.isActive == true) {
+        return KeyEventResult.handled;
+      }
+      volumeGate?.cancel();
+      volumeGate = Timer(
+        const Duration(milliseconds: 120),
+        () => volumeGate = null,
+      );
       final volume =
           (v.value.volume + (key == LogicalKeyboardKey.arrowUp ? 0.05 : -0.05))
               .clamp(0.0, 1.0);
@@ -220,7 +228,7 @@ class _ControlState extends State<_Controls> {
   void start() {
     if (locked || target != null) return;
     jumpTarget = null;
-    anchor = v.value.position;
+    anchor = v.current;
     moved = 0;
     target = anchor;
     wasPlaying = playing;
@@ -230,7 +238,12 @@ class _ControlState extends State<_Controls> {
 
   void preview(int ms) {
     if (locked || target == null) return;
-    setState(() => target = Duration(milliseconds: ms.clamp(0, total)));
+    setState(
+      () => target = Duration(
+        milliseconds: ms.clamp(0, v.lengthKnown ? total : 1 << 52),
+      ),
+    );
+    if (!v.lengthKnown) return;
     seekTimer ??= Timer(const Duration(milliseconds: 200), () {
       seekTimer = null;
       if (mounted && target != null) v.seekTo(target!);
@@ -243,9 +256,13 @@ class _ControlState extends State<_Controls> {
     seekTimer = null;
     final to = cancel ? anchor : target!;
     setState(() => target = null);
-    await v.seekTo(to);
+    if (!cancel || v.lengthKnown) {
+      if (!v.lengthKnown) banner('获取时长后跳转');
+      await v.userSeek(to);
+    }
     if (mounted &&
         wasPlaying &&
+        (!v.lengthKnown || to < v.value.duration) &&
         !appLocked &&
         widget.owner.widget.active &&
         ModalRoute.of(context)?.isCurrent == true &&
@@ -286,7 +303,7 @@ class _ControlState extends State<_Controls> {
     FocusManager.instance.removeEarlyKeyEventHandler(onKey);
     jumpTarget = null;
     repeatGate?.cancel();
-    resetJump?.cancel();
+    volumeGate?.cancel();
     v.removeListener(changed);
     hide?.cancel();
     feedbackTimer?.cancel();
@@ -314,6 +331,30 @@ class _ControlState extends State<_Controls> {
   );
   Widget timeline(VideoPlayerValue s, MovieState owner) => LayoutBuilder(
     builder: (c, b) {
+      if (!v.lengthKnown) {
+        void request(double x) {
+          if (!canJump) return;
+          final fraction = (x / b.maxWidth).clamp(0.0, 1.0);
+          if (v.lengthKnown) {
+            unawaited(v.userSeek(v.value.duration * fraction));
+          } else {
+            v.deferFraction(fraction);
+            banner('获取时长后跳至 ${(100 * fraction).round()}%');
+          }
+          reveal();
+        }
+
+        return GestureDetector(
+          key: const ValueKey('pending-timeline'),
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (d) => request(d.localPosition.dx),
+          onHorizontalDragEnd: (d) => request(d.localPosition.dx),
+          child: const SizedBox(
+            height: 42,
+            child: Center(child: Divider(color: Colors.white38)),
+          ),
+        );
+      }
       void move(double x) => preview((total * x / b.maxWidth).round());
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -398,14 +439,21 @@ class _ControlState extends State<_Controls> {
         builder: (ctx, s, _) {
           final owner = widget.owner;
           if (s.hasError) {
+            final useSite =
+                _accessDenied(s.errorDescription) &&
+                owner.widget.onSitePlayer != null;
             return Center(
               child: TextButton(
                 onPressed: widget.expanded
                     ? widget.expand
+                    : useSite
+                    ? owner.widget.onSitePlayer
                     : owner.widget.onRetry,
                 child: Text(
                   widget.expanded
                       ? '返回重试'
+                      : useSite
+                      ? '播放源拒绝访问，点击使用站点播放器'
                       : playbackFailure(s.errorDescription),
                 ),
               ),
@@ -484,7 +532,11 @@ class _ControlState extends State<_Controls> {
                             moved += d.delta.dx;
                             preview(
                               anchor.inMilliseconds +
-                                  (moved / width * total.clamp(0, 120000))
+                                  (moved /
+                                          width *
+                                          (v.lengthKnown
+                                              ? total.clamp(0, 120000)
+                                              : 120000))
                                       .round(),
                             );
                           },
@@ -600,7 +652,11 @@ class _ControlState extends State<_Controls> {
                                 const SizedBox(width: 7),
                                 Expanded(child: timeline(s, owner)),
                                 const SizedBox(width: 7),
-                                Text(clockText(s.duration)),
+                                Text(
+                                  v.lengthKnown
+                                      ? clockText(s.duration)
+                                      : '--:--',
+                                ),
                                 icon(
                                   widget.expanded ? '退出全屏' : '全屏',
                                   widget.expanded

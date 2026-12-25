@@ -76,16 +76,8 @@ class DesktopVideo extends VideoPlayerPlatform {
   @override
   Future<void> pause(int playerId) async => _videos[playerId]?.player.pause();
   @override
-  Future<void> seekTo(int playerId, Duration position) async {
-    final player = _videos[playerId]?.player;
-    // video_player calls seekTo(0) on play when both position and length
-    // are zero. Do not reopen an HLS segment while duration is unknown.
-    if (player == null ||
-        (position == Duration.zero && player.state.duration <= Duration.zero)) {
-      return;
-    }
-    await player.seek(position);
-  }
+  Future<void> seekTo(int playerId, Duration position) async =>
+      _videos[playerId]?.player.seek(position);
 
   @override
   Future<void> setLooping(int playerId, bool looping) async => _videos[playerId]

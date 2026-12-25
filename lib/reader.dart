@@ -758,6 +758,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                   child: LinearProgressIndicator(minHeight: 2),
                 )
               : null,
+          leading: back ? BackButton(onPressed: () => pageBack(context)) : null,
           titleSpacing: back ? 0 : 14,
           title: back
               ? Text(
@@ -1014,6 +1015,22 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     }
     if (!mounted || ticket != requestId || page != p) return;
     if (!acceptStream(p, info)) {
+      if (info?['error'] == 'webview') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              Platform.isWindows
+                  ? '无法打开内置窗口，请安装或更新 WebView2（111 及以上）'
+                  : '无法打开内置站点窗口，请检查系统 WebView',
+            ),
+            action: SnackBarAction(
+              label: '浏览器打开',
+              onPressed: () => host.browser(p.url),
+            ),
+          ),
+        );
+        return;
+      }
       if (info?['error'] == 'engine') {
         notify('站点窗口异常关闭，请重新打开');
       }

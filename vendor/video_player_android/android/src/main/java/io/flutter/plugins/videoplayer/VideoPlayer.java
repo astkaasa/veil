@@ -21,15 +21,19 @@ import androidx.media3.exoplayer.ExoPlayer;
  * <p>It provides methods to control playback, adjust volume, and handle seeking.
  */
 public abstract class VideoPlayer {
-  // Start and seek with less queued media. Keep the full rebuffer safety margin.
+  // A fresh player can start quickly. After a real underrun, use Media3's
+  // normal thresholds for both recovery and subsequent seeks in this video.
   protected static DefaultLoadControl playbackBuffer() {
-    return new DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-            DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-            750,
-            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
-        .build();
+    return new DefaultLoadControl() {
+      private boolean stalled;
+
+      @Override
+      public boolean shouldStartPlayback(androidx.media3.exoplayer.LoadControl.Parameters p) {
+        stalled |= p.rebuffering;
+        return (!stalled && p.bufferedDurationUs >= 750_000L * p.playbackSpeed)
+            || super.shouldStartPlayback(p);
+      }
+    };
   }
 
   @NonNull private final ExoPlayerProvider exoPlayerProvider;

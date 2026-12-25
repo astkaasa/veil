@@ -6,6 +6,7 @@ import 'package:video_player/video_player.dart';
 
 import 'cache.dart';
 import 'catalog.dart';
+import 'playback_controller.dart';
 import 'prefs.dart';
 import 'preview_links.dart';
 
@@ -290,7 +291,7 @@ class _ClipPreviewState extends State<ClipPreview> {
       final options = VideoPlayerOptions(mixWithOthers: true);
       final video = controller = cached != null
           ? VideoPlayerController.file(cached, videoPlayerOptions: options)
-          : VideoPlayerController.networkUrl(
+          : PlaybackController(
               Uri.parse(url),
               httpHeaders: mediaHeaders(page, url),
               videoPlayerOptions: options,

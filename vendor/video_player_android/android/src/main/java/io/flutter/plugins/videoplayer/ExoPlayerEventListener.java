@@ -7,6 +7,7 @@ package io.flutter.plugins.videoplayer;
 import androidx.annotation.NonNull;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 
 public abstract class ExoPlayerEventListener implements Player.Listener {
@@ -96,7 +97,16 @@ public abstract class ExoPlayerEventListener implements Player.Listener {
       exoPlayer.seekToDefaultPosition();
       exoPlayer.prepare();
     } else {
-      events.onError("VideoError", error.getErrorCodeName(), null);
+      String category = error.getErrorCodeName();
+      for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+        if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+          int status = ((HttpDataSource.InvalidResponseCodeException) cause).responseCode;
+          // Report only the category, never the signed URL or response headers.
+          category = status == 401 || status == 403 ? "access_denied" : "http_status_" + status;
+          break;
+        }
+      }
+      events.onError("VideoError", category, null);
     }
   }
 

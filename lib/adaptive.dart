@@ -136,6 +136,12 @@ class AdaptiveShell extends StatelessWidget {
   }
 }
 
+void pageBack(BuildContext context) {
+  if (ModalRoute.of(context)?.isCurrent == true) {
+    Navigator.maybePop(context);
+  }
+}
+
 class DesktopButtons extends StatelessWidget {
   const DesktopButtons({
     required this.child,
@@ -150,9 +156,10 @@ class DesktopButtons extends StatelessWidget {
     return Listener(
       onPointerDown: (event) {
         if (event.buttons == kBackMouseButton) {
-          Navigator.maybePop(context);
+          pageBack(context);
         }
-        if (event.buttons == kForwardMouseButton) {
+        if (event.buttons == kForwardMouseButton &&
+            ModalRoute.of(context)?.isCurrent == true) {
           onForward();
         }
       },

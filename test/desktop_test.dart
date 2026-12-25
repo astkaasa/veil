@@ -195,8 +195,13 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     expect(media.positions.last, Duration.zero);
     await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+    await t.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
     expect(media.volumes.last, closeTo(0.95, .001));
+    await t.pump(const Duration(milliseconds: 130));
+    await t.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+    expect(media.volumes.last, closeTo(0.90, .001));
     await t.sendKeyEvent(LogicalKeyboardKey.keyF);
     await t.pumpAndSettle();
     await t.sendKeyEvent(LogicalKeyboardKey.escape);

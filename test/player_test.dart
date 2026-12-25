@@ -176,6 +176,128 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'unknown length play never rewinds, explicit zero beats history',
+    (t) async {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final old = host;
+      final late = LateDurationHost();
+      host = late;
+      addTearDown(() {
+        host = old;
+        late.updates.close();
+      });
+      media.duration = Duration.zero;
+      final page = Catalog('${homes[0]}view_video.php?viewkey=abc', 'Example')
+        ..sources['720p'] = 'https://example.com/master.m3u8';
+      await t.pumpWidget(
+        MaterialApp(home: Scaffold(body: Movie(page, {'abc': 30000}))),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      final movie = t.state<MovieState>(find.byType(Movie));
+      expect(movie.video!.value.isCompleted, isFalse);
+      await movie.restart();
+      await movie.video!.pause();
+      await movie.video!.play();
+      expect(media.positions, isEmpty);
+      late.updates.add(const Duration(minutes: 2));
+      await t.pump();
+      expect(media.positions, [Duration.zero]);
+      expect(movie.resumedAt, isNull);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Android delayed timeline and repeated keys supersede resume', (
+    t,
+  ) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      bridge,
+      (call) async => null,
+    );
+    var reads = 0;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(tracks, (
+      call,
+    ) async {
+      if (call.method == 'duration') return ++reads > 1 ? 120000 : 0;
+      return null;
+    });
+    media.duration = Duration.zero;
+    final page = Catalog('${homes[0]}view_video.php?viewkey=abc', 'Example')
+      ..sources['720p'] = 'https://example.com/master.m3u8';
+    await t.pumpWidget(
+      MaterialApp(home: Scaffold(body: Movie(page, {'abc': 11000}))),
+    );
+    await t.pump();
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('pending-timeline')));
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pump(const Duration(milliseconds: 210));
+    expect(find.text('获取时长后跳转'), findsOneWidget);
+    expect(media.positions, isEmpty);
+    await t.pump(const Duration(milliseconds: 210));
+    expect(media.positions, [const Duration(seconds: 80)]);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('stale decoder samples expire or are released by confirmation', (
+    t,
+  ) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      bridge,
+      (call) async => null,
+    );
+    final page = Catalog('${homes[0]}view_video.php?viewkey=abc', 'Example')
+      ..sources['720p'] = 'https://example.com/test.mp4';
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Movie(page, {}))));
+    await t.pump();
+    await t.pump();
+    final c = t.state<MovieState>(find.byType(Movie)).video!;
+    await c.pause();
+    await c.seekTo(const Duration(seconds: 40));
+    await t.pump(const Duration(milliseconds: 800));
+    expect(await c.position, isNull);
+    media.position = const Duration(seconds: 41);
+    expect(await c.position, media.position);
+    media.position = const Duration(seconds: 47);
+    expect(await c.position, media.position);
+    await c.seekTo(Duration.zero);
+    expect(await c.position, isNull);
+    await t.pump(const Duration(seconds: 4));
+    expect(await c.position, media.position);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('denied stream offers one tap site player', (t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      bridge,
+      (call) async => null,
+    );
+    var site = 0;
+    final page = Catalog('${homes[0]}view_video.php?viewkey=abc', 'Example')
+      ..sources['720p'] = 'https://example.com/master.m3u8';
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Movie(page, {}, onSitePlayer: () => site++)),
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    media.events.addError(
+      PlatformException(code: 'video', message: 'HTTP 403'),
+    );
+    await t.pump();
+    await t.pump();
+    await t.tap(find.textContaining('点击使用站点播放器'));
+    expect(site, 1);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('late duration seeks once and keeps later playback position', (
     tester,
   ) async {
@@ -196,7 +318,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(media.plays, [1]);
-    expect(media.positions.where((p) => p > Duration.zero), isEmpty);
+    expect(media.positions, isEmpty);
     lateHost.updates.add(const Duration(minutes: 2));
     await tester.pump();
     lateHost.updates.add(const Duration(minutes: 3));
@@ -222,8 +344,15 @@ void main() {
     expect(media.requests.single.formatHint, VideoFormat.hls);
     expect(media.positions.first, const Duration(seconds: 12));
     expect(media.plays, isNotEmpty);
+    // The stale 5s sample must not overwrite the 12s resume point.
+    final controller = tester.state<MovieState>(find.byType(Movie)).video!;
+    expect(controller.value.position.inSeconds, 12);
+    media.position = const Duration(seconds: 12);
+    await tester.pump(const Duration(milliseconds: 200));
+    media.position = const Duration(seconds: 14);
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpWidget(const SizedBox());
-    expect(progress['abc'], 5000);
+    expect(progress['abc'], 14000);
   });
   testWidgets(
     'MissAV dynamic HLS plays with native player and progress defeats stale buffering',

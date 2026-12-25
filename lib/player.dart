@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 
 import 'catalog.dart';
 import 'highlights.dart';
+import 'playback_controller.dart';
 import 'prefs.dart';
 import 'quality.dart';
 
@@ -15,12 +16,17 @@ export 'preview.dart' show ClipPreview;
 
 part 'player_controls.dart';
 
+bool _accessDenied(Object? error) => RegExp(
+  r'access_denied|\b(401|403)\b|forbidden',
+  caseSensitive: false,
+).hasMatch(error.toString());
+
 String playbackFailure(Object? error) {
   final message = error.toString().toLowerCase();
   if (error is TimeoutException || message.contains('timeout'))
     return '视频加载超时，点击刷新播放源';
-  if (message.contains('bad_http_status') || message.contains('access_denied'))
-    return '播放源拒绝访问或已失效，点击重试或使用站点播放器';
+  if (_accessDenied(error)) return '播放源拒绝访问或已失效，点击重试或使用站点播放器';
+  if (message.contains('http_status')) return '播放源暂不可用，点击刷新播放源';
   if (message.contains('network')) return '网络连接失败，请检查网络后重试';
   if (message.contains('decod') ||
       message.contains('parsing') ||
@@ -90,8 +96,9 @@ class Movie extends StatefulWidget {
 }
 
 class MovieState extends State<Movie> with WidgetsBindingObserver {
-  VideoPlayerController? video;
+  PlaybackController? video;
   StreamSubscription<Duration>? _duration;
+  bool suggestSite = false;
   String failure = '加载失败，点此重试';
   final _presentation = ValueNotifier(0);
   Route<void>? fullRoute;
@@ -131,7 +138,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     if (!mounted || v == null || !ready) return;
     resumeTimer?.cancel();
     update(() => resumedAt = null);
-    await v.seekTo(Duration.zero);
+    await v.userSeek(Duration.zero);
     if (mounted && video == v) remember();
   }
 
@@ -332,7 +339,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     final old = video;
     old?.removeListener(playbackChanged);
     quality = choice;
-    final v = VideoPlayerController.networkUrl(
+    final v = PlaybackController(
       Uri.parse(widget.page.sources[choice]!),
       httpHeaders: {
         ...mediaHeaders(widget.page.url, widget.page.sources[choice]!),
@@ -369,8 +376,13 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
               video == v &&
               duration > Duration.zero &&
               duration != v.value.duration) {
-            v.value = v.value.copyWith(duration: duration);
-            if (pendingResume) {
+            final requested = v.acceptDuration(duration);
+            if (requested != null) {
+              pendingResume = false;
+              if (widget.active && !appLocked) {
+                unawaited(_resumeLate(v, requested, false));
+              }
+            } else if (pendingResume) {
               pendingResume = false;
               if (position < duration &&
                   v.value.position < position &&
@@ -414,7 +426,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         return;
       }
       update(() {
-        failure = playbackFailure(error);
+        suggestSite = _accessDenied(error) && widget.onSitePlayer != null;
+        failure = suggestSite ? '播放源拒绝访问，点击使用站点播放器' : playbackFailure(error);
         failed = true;
         ready = false;
       });
@@ -578,7 +591,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     ];
   }
 
-  Future<void> jumpMenu(BuildContext ctx, VideoPlayerController v) async {
+  Future<void> jumpMenu(BuildContext ctx, PlaybackController v) async {
     final d = v.value.duration;
     final pos = v.value.position;
     final hasNames = marks.any((m) => m.named);
@@ -602,8 +615,13 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
               .firstOrNull;
           void seek() {
             final parsed = readTime(input);
-            if (parsed == null || parsed >= d) {
-              redraw(() => error = '请输入 00:00 到 ${time(d)} 之间的时间');
+            if (parsed == null ||
+                (v.lengthKnown && parsed >= v.value.duration)) {
+              redraw(
+                () => error = v.lengthKnown
+                    ? '请输入 00:00 到 ${time(v.value.duration)} 之间的时间'
+                    : '请输入有效时间，例如 01:30',
+              );
             } else {
               Navigator.pop(sheet, parsed);
             }
@@ -629,7 +647,9 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
                           onSubmitted: (_) => seek(),
                           keyboardType: TextInputType.datetime,
                           decoration: InputDecoration(
-                            labelText: '时间 · ${time(d)}',
+                            labelText: d > Duration.zero
+                                ? '时间 · ${time(d)}'
+                                : '时间 · 获取时长后跳转',
                             hintText: '分:秒 或 时:分:秒',
                             errorText: error,
                             isDense: true,
@@ -701,16 +721,13 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         },
       ),
     );
-    if (mounted && video == v && at != null) await v.seekTo(at);
+    if (mounted && video == v && at != null) await v.userSeek(at);
   }
 
   String time(Duration t) =>
       t.toString().split('.').first.replaceFirst(RegExp('^0:'), '');
-  Widget controls(
-    VideoPlayerController v,
-    VoidCallback expand,
-    bool expanded,
-  ) => _Controls(v, this, expanded, expand, key: ValueKey(v));
+  Widget controls(PlaybackController v, VoidCallback expand, bool expanded) =>
+      _Controls(v, this, expanded, expand, key: ValueKey(v));
   @override
   Widget build(BuildContext context) => Column(
     children: [
@@ -723,8 +740,9 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
               : failed
               ? Center(
                   child: TextButton(
-                    onPressed:
-                        widget.onRetry ?? () => load(quality, Duration.zero),
+                    onPressed: suggestSite
+                        ? widget.onSitePlayer
+                        : widget.onRetry ?? () => load(quality, Duration.zero),
                     child: Text(
                       failure,
                       style: const TextStyle(color: Colors.white),
