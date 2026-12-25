@@ -160,6 +160,17 @@ class _TabsState extends State<HomeTabs> {
   final roots = List.generate(8, (_) => GlobalKey<ReaderState>());
 
   int? personal;
+  PageVisit? search;
+  final searchKey = GlobalKey<ReaderState>();
+
+  void showSearch(PageVisit visit) {
+    setState(() => search = visit);
+  }
+
+  void closeSearch() {
+    forwardHistory.returned(search!);
+    setState(() => search = null);
+  }
 
   @override
   void initState() {
@@ -195,7 +206,7 @@ class _TabsState extends State<HomeTabs> {
         if (key is GlobalKey<ReaderState>) {
           visible = key.currentState;
         } else if (route.isFirst && personal == null) {
-          visible = roots[current].currentState;
+          visible = searchKey.currentState ?? roots[current].currentState;
         }
         return true;
       });
@@ -220,6 +231,7 @@ class _TabsState extends State<HomeTabs> {
   }
 
   void select(int i, int tab) {
+    search = null;
     FocusManager.instance.primaryFocus?.unfocus();
     forwardHistory.clear();
     if (personal == tab) {
@@ -245,11 +257,12 @@ class _TabsState extends State<HomeTabs> {
   @override
   Widget build(BuildContext context) {
     final site = current ~/ 4;
+    final visit = search;
     final index = personal == null ? current : personal! + 4;
     // Only update the outgoing and incoming tabs. Keep scroll controllers
     // and pagination alive without rebuilding every hidden list.
     for (final n in {if (previous != null) previous!, index}) {
-      final active = n == index;
+      final active = n == index && visit == null;
 
       parked[n] = TickerMode(
         enabled: active,
@@ -286,14 +299,19 @@ class _TabsState extends State<HomeTabs> {
                 section: n % 4,
                 select: select,
                 isTab: true,
+                onSearch: showSearch,
               ),
       );
     }
     previous = index;
     return PopScope(
-      canPop: personal == null && current % 4 == 0,
+      canPop: search == null && personal == null && current % 4 == 0,
       onPopInvokedWithResult: (popped, _) {
         if (popped) return;
+        if (search != null) {
+          closeSearch();
+          return;
+        }
         if (personal == null) {
           if (current % 4 != 0) roots[current].currentState?.root(site, 0);
           return;
@@ -310,7 +328,9 @@ class _TabsState extends State<HomeTabs> {
       child: AdaptiveShell(
         index: personal ?? current % 4,
         select: (v) {
-          if (personal == null && v < 4) {
+          if (search != null && v == current % 4) {
+            closeSearch();
+          } else if (search == null && personal == null && v < 4) {
             roots[current].currentState?.root(site, v);
           } else {
             select(site, v);
@@ -344,8 +364,17 @@ class _TabsState extends State<HomeTabs> {
           const NavigationDestination(icon: Icon(Icons.history), label: '历史'),
         ],
         body: IndexedStack(
-          index: index,
-          children: [for (final tab in parked) tab ?? const SizedBox.shrink()],
+          index: visit == null ? index : parked.length,
+          children: [
+            for (final tab in parked) tab ?? const SizedBox.shrink(),
+            if (visit != null)
+              Reader(
+                visit.url,
+                key: searchKey,
+                loader: widget.loader,
+                visit: visit,
+              ),
+          ],
         ),
       ),
     );

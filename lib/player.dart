@@ -98,6 +98,8 @@ class Movie extends StatefulWidget {
 class MovieState extends State<Movie> with WidgetsBindingObserver {
   PlaybackController? video;
   bool suggestSite = false;
+  bool get accessDenied =>
+      failed ? suggestSite : _accessDenied(video?.value.errorDescription);
   String failure = '加载失败，点此重试';
   final _presentation = ValueNotifier(0);
   Route<void>? fullRoute;
@@ -123,7 +125,16 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         widget.active && v.isPlaying && !v.hasError && !v.isCompleted;
     if (playing && !keepingAwake) widget.onPlay?.call();
     screen(playing);
-    if (v.isCompleted) remember();
+    if (v.hasError) {
+      remember();
+    } else if (v.isInitialized) {
+      _lastGood = v;
+      if (v.isCompleted) {
+        video?.cancelJump();
+        _pending = null;
+        remember();
+      }
+    }
   }
 
   void speedTo(double? value) {
@@ -153,6 +164,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   void didUpdateWidget(Movie oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.active && !widget.active) pause();
+    if (!oldWidget.active && widget.active) _retryResume();
     if (privateMode) privateSession = true;
   }
 
@@ -205,8 +217,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       } else {
         await load(
           q,
-          v.value.position,
-          autoPlay: v.value.isPlaying || failed || v.value.hasError,
+          resumePosition,
+          autoPlay: v.playing || failed || v.value.hasError,
           fallback: !failed && !v.value.hasError ? quality : null,
         );
         if (!mounted || !ready || failed || quality != q) return;
@@ -247,13 +259,21 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   double speed = 1;
   bool failed = false, ready = false;
   late bool privateSession;
-  (int, int)? lastSaved;
+  (int, int, bool)? lastSaved;
+  VideoPlayerValue? _lastGood;
+  Duration? _pending;
+  bool _manual = false, _showHint = false;
+  Duration get resumePosition =>
+      _pending ??
+      (video?.value.hasError == true ? _lastGood?.position : video?.target) ??
+      Duration.zero;
   Timer? save;
   late final key = videoKey(widget.page.url);
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    lockState.addListener(_retryResume);
     privateSession = privateMode;
     final choices = widget.page.sources;
     final preferred = preferredChoice(choices.keys, qualityPrefs[site]);
@@ -271,7 +291,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   }
 
   void remember() {
-    final value = video?.value;
+    final value = video?.value.hasError == true ? _lastGood : video?.value;
     if (privateMode) privateSession = true;
     if (privateSession ||
         !ready ||
@@ -279,14 +299,18 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         !value.isInitialized ||
         value.hasError)
       return;
+    if (video?.sending == true && video?.value.hasError != true) return;
     final known = value.duration > Duration.zero;
     final previous = widget.history[key];
     final pos = value.position.inMilliseconds;
     // An early exit before a delayed resume should not replace saved progress
     // with a few seconds of startup playback.
-    if (!known && (pos < 3000 || (previous != null && previous > pos))) return;
+    if (!value.isCompleted &&
+        _pending != null &&
+        (_manual || value.position < _pending!))
+      return;
     if (pos < 3000 && previous == null) return;
-    final snapshot = (pos, value.duration.inMilliseconds);
+    final snapshot = (pos, value.duration.inMilliseconds, value.isCompleted);
     if (lastSaved == snapshot) return;
     lastSaved = snapshot;
     if (value.position.inSeconds >= 3) {
@@ -296,6 +320,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         'title': widget.page.title.isEmpty ? '视频' : widget.page.title,
         'pos': value.position.inMilliseconds,
         'duration': value.duration.inMilliseconds,
+        if (value.isCompleted && !known) 'completed': true,
         'date': DateTime.now().millisecondsSinceEpoch,
       };
       if (watched.length > 200) watched.remove(watched.keys.first);
@@ -303,7 +328,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     }
     final history = widget.history;
     history.remove(key);
-    if (value.position.inSeconds >= 3 &&
+    if (!value.isCompleted &&
+        value.position.inSeconds >= 3 &&
         (!known || (value.duration - value.position).inMilliseconds > 5000)) {
       history[key] = value.position.inMilliseconds;
     }
@@ -311,14 +337,45 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     host.save('history', jsonEncode(history));
   }
 
-  Future<void> _resumeLate(
-    VideoPlayerController v,
-    Duration target,
-    bool initial,
-  ) async {
+  void _retryResume() {
+    if (!appLocked && _pending != null) {
+      scheduleMicrotask(() {
+        if (mounted && ready) unawaited(_applyResume());
+      });
+    }
+  }
+
+  void _takeJump(Duration? jump) {
+    if (jump == null) return;
+    _manual = true;
+    _showHint = false;
+    _pending = jump;
+  }
+
+  // A pending position belongs to the movie, not a particular quality.
+  // Never consume it while hidden or while a manual jump is still pending.
+  Future<void> _applyResume() async {
+    final v = video, target = _pending;
+    if (target == null ||
+        v == null ||
+        !v.lengthKnown ||
+        v.hasManualIntent ||
+        v.value.hasError ||
+        !widget.active ||
+        appLocked ||
+        !host.foreground)
+      return;
+    // A provisional playlist may still be shorter than the saved position.
+    if (!_manual && target >= v.value.duration) return;
+    final manual = _manual, hint = _showHint;
+    _pending = null;
+    _manual = _showHint = false;
+    if (!manual && v.current >= target) return;
     try {
       await v.seekTo(target);
-      if (mounted && video == v && initial && widget.active) hintResume(target);
+      if (mounted && video == v && hint && widget.active && !appLocked) {
+        hintResume(target);
+      }
     } on PlatformException {
       // Some live streams do not support seeking.
     }
@@ -333,6 +390,9 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   }) async {
     wantPlay = autoPlay;
     if (ready) remember();
+    _lastGood = null;
+    _pending ??= position > Duration.zero ? position : null;
+    _showHint = _showHint || initial;
     resumeTimer?.cancel();
     resumedAt = null;
     screen(false);
@@ -357,7 +417,12 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           ? VideoFormat.hls
           : null,
     );
+    if (old != null) v.inheritJump(old);
     video = v;
+    v.onUserSeek = () {
+      _pending = null;
+      _manual = _showHint = false;
+    };
     v.addListener(playbackChanged);
     update(() {
       ready = false;
@@ -368,33 +433,17 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       if (!mounted || video != v) return;
       await v.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || video != v) return;
-      final lateDuration = v.value.duration <= Duration.zero;
-      if (lateDuration) {
-        bool pendingResume = position > Duration.zero;
-        v.watchLength(
-          host.durations(v.dataSource),
-          onLength: (requested, manual) {
-            if (!mounted || video != v) return;
-            final resume = pendingResume && !manual;
-            pendingResume = false;
-            if (!widget.active || appLocked) return;
-            if (requested != null) {
-              unawaited(_resumeLate(v, requested, false));
-            } else if (resume &&
-                position < v.value.duration &&
-                v.current < position) {
-              unawaited(_resumeLate(v, position, initial));
-            }
-          },
-        );
-      }
-      if (!lateDuration &&
-          position > Duration.zero &&
-          position < v.value.duration) {
-        await v.seekTo(position);
-        if (!mounted || video != v) return;
-        if (initial && widget.active) hintResume(position);
-      }
+      if (v.lengthKnown) _takeJump(v.acceptDuration(v.value.duration));
+      v.watchLength(
+        host.durations(v.dataSource),
+        onLength: (requested) {
+          if (!mounted || video != v) return;
+          _takeJump(requested);
+          unawaited(_applyResume());
+        },
+      );
+      await _applyResume();
+      if (!mounted || video != v) return;
       if (speed != 1) await v.setPlaybackSpeed(speed);
       if (!mounted || video != v) return;
       update(() => ready = true);
@@ -420,6 +469,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         }
         return;
       }
+      v.removeListener(playbackChanged);
+      unawaited(v.dispose());
       update(() {
         suggestSite = _accessDenied(error) && widget.onSitePlayer != null;
         failure = suggestSite ? '播放源拒绝访问，点击使用站点播放器' : playbackFailure(error);
@@ -438,6 +489,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _retryResume();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -448,6 +500,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    lockState.removeListener(_retryResume);
     save?.cancel();
     resumeTimer?.cancel();
     video?.removeListener(playbackChanged);
@@ -477,7 +530,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   }) {
     final site = widget.onSitePlayer;
     void retry() =>
-        runPlayerAction(widget.onRetry ?? () => load(quality, Duration.zero));
+        runPlayerAction(widget.onRetry ?? () => load(quality, resumePosition));
     return Center(
       child: SingleChildScrollView(
         child: Column(

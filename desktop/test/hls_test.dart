@@ -1,5 +1,5 @@
 // Headless integration check. Real libmpv with a null output, no screen or network.
-// Linux can generate its own fixture. VEIL_HLS_SAMPLE overrides it.
+// FFmpeg can generate a fixture. VEIL_HLS_SAMPLE overrides it.
 import 'dart:async';
 import 'dart:io';
 import 'dart:ffi';
@@ -7,70 +7,63 @@ import 'dart:ffi';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:veil/playback_controller.dart';
+import 'package:veil_desktop/video.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
-// Hold back duration deterministically while letting mpv handle every transport
-// command. No Flutter texture registration is required in a headless test.
-class _Headless extends VideoPlayerPlatform {
-  final player = Player();
+// Keep DesktopVideo creation, events, protocol rules, controls and disposal.
+// Only omit the Flutter texture and delay the initial duration.
+class _DelayedDuration extends DesktopVideo {
+  _DelayedDuration() : super.headless();
   final seeks = <Duration>[];
+  late int id;
+  @override
+  Future<int> create(DataSource source) async =>
+      id = await super.create(source);
 
   @override
-  Future<void> init() async {}
-  @override
-  Future<int> create(DataSource dataSource) async {
-    await player.open(Media(dataSource.uri!), play: false);
-    return 1;
-  }
+  Stream<VideoEvent> videoEventsFor(int playerId) => super
+      .videoEventsFor(playerId)
+      .map(
+        (event) => event.eventType == VideoEventType.initialized
+            ? VideoEvent(
+                eventType: event.eventType,
+                size: event.size,
+                duration: Duration.zero,
+              )
+            : event,
+      );
 
-  @override
-  Stream<VideoEvent> videoEventsFor(int playerId) async* {
-    if ((player.state.videoParams.dw ?? 0) == 0) {
-      await player.stream.videoParams
-          .firstWhere((p) => (p.dw ?? 0) > 0)
-          .timeout(const Duration(seconds: 8));
-    }
-    yield VideoEvent(
-      eventType: VideoEventType.initialized,
-      duration: Duration.zero,
-    );
-  }
-
-  @override
-  Future<void> setLooping(int playerId, bool looping) async {}
-  @override
-  Future<void> setVolume(int playerId, double volume) async {}
-  @override
-  Future<void> setPlaybackSpeed(int playerId, double speed) async {}
-  @override
-  Future<void> play(int playerId) => player.play();
-  @override
-  Future<void> pause(int playerId) => player.pause();
-  @override
-  Future<Duration> getPosition(int playerId) async => player.state.position;
   @override
   Future<void> seekTo(int playerId, Duration position) {
     seeks.add(position);
-    return player.seek(position);
+    return super.seekTo(playerId, position);
   }
+}
 
-  @override
-  Future<void> dispose(int playerId) => player.dispose();
+void unavailable(String reason) {
+  if (Platform.environment['VEIL_REQUIRE_HLS'] == '1') fail(reason);
+  markTestSkipped(reason);
 }
 
 Future<File?> localPlaylist() async {
   final supplied = Platform.environment['VEIL_HLS_SAMPLE'];
   if (supplied != null) return File(supplied).absolute;
-  if (!Platform.isLinux) {
-    markTestSkipped(
-      'Supply VEIL_HLS_SAMPLE and libmpv to run native HLS playback',
-    );
-    return null;
-  }
-  try {
-    DynamicLibrary.open('libmpv.so.2');
-  } on ArgumentError {
-    markTestSkipped('Native HLS playback requires libmpv2');
+  final libraries = [
+    if (Platform.environment['LIBMPV_LIBRARY_PATH'] case final String path)
+      path,
+    if (Platform.isLinux) ...['libmpv.so.2', 'libmpv.so'],
+    if (Platform.isWindows) ...['libmpv-2.dll', 'mpv-2.dll'],
+    if (Platform.isMacOS) 'Mpv.framework/Mpv',
+  ];
+  if (!libraries.any((name) {
+    try {
+      DynamicLibrary.open(name);
+      return true;
+    } on ArgumentError {
+      return false;
+    }
+  })) {
+    unavailable('Provide libmpv or set LIBMPV_LIBRARY_PATH');
     return null;
   }
   final folder = await Directory.systemTemp.createTemp('veil-hls-');
@@ -98,9 +91,12 @@ Future<File?> localPlaylist() async {
       'hls',
       playlist.path,
     ]);
-    expect(generated.exitCode, 0, reason: generated.stderr.toString());
+    if (generated.exitCode != 0) {
+      unavailable('Unable to encode HLS sample: ${generated.stderr}');
+      return null;
+    }
   } on ProcessException {
-    markTestSkipped('Install ffmpeg or set VEIL_HLS_SAMPLE');
+    unavailable('Install ffmpeg or set VEIL_HLS_SAMPLE');
     return null;
   }
   return playlist;
@@ -115,18 +111,19 @@ void main() {
       if (sample == null) return;
       MediaKit.ensureInitialized();
       NativePlayer.test = true;
-      final backend = _Headless();
-      VideoPlayerPlatform.instance = backend;
+      final backend = _DelayedDuration()..register();
+      addTearDown(() => NativePlayer.test = false);
       final controller = PlaybackController.file(sample);
       addTearDown(controller.dispose);
       await controller.initialize().timeout(const Duration(seconds: 10));
       await controller.play();
-      final player = backend.player;
       Future<void> waitForPosition(int seconds) async {
-        if (player.state.position.inSeconds >= seconds) return;
-        await player.stream.position
-            .firstWhere((v) => v.inSeconds >= seconds)
-            .timeout(const Duration(seconds: 8));
+        for (int i = 0; i < 80; i++) {
+          final position = await backend.getPosition(backend.id);
+          if (position.inSeconds >= seconds) return;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        fail('mpv did not reach $seconds seconds');
       }
 
       await waitForPosition(1);
@@ -135,18 +132,30 @@ void main() {
       expect(controller.value.duration, Duration.zero);
       expect(controller.value.isCompleted, isFalse);
       await controller.pause();
-      controller.deferStep(const Duration(seconds: 10));
+      controller.deferFraction(0.5);
       await controller.play();
       await waitForPosition(2);
       expect(backend.seeks, isEmpty);
-      expect(player.state.duration.inSeconds, greaterThan(15));
-      final requested = controller.acceptDuration(player.state.duration)!;
-      expect(requested.inSeconds, inInclusiveRange(10, 14));
+      final late = Completer<Duration>();
+      controller.watchLength(
+        backend.durations(controller.dataSource),
+        onLength: (target) {
+          if (target != null && !late.isCompleted) late.complete(target);
+        },
+      );
+      final requested = await late.future.timeout(const Duration(seconds: 4));
+      expect(controller.value.duration.inSeconds, greaterThanOrEqualTo(15));
+      expect(requested, controller.value.duration * .5);
       await controller.userSeek(requested);
       await waitForPosition(requested.inSeconds);
       expect(backend.seeks, [requested]);
       await controller.userSeek(Duration.zero);
       expect(backend.seeks.last, Duration.zero);
+      for (int i = 0; i < 30; i++) {
+        if ((await backend.getPosition(backend.id)).inSeconds < 2) break;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect((await backend.getPosition(backend.id)).inSeconds, lessThan(2));
     },
   );
 }

@@ -32,6 +32,15 @@ final class QualityChannel {
           reply.success(Math.max(0L, player.getDuration()));
           return;
         }
+        if ("seek".equals(call.method)) {
+          Number position = call.argument("position");
+          boolean allowed = position != null && position.longValue() >= 0
+              && player.isCurrentMediaItemSeekable() && !player.isCurrentMediaItemLive()
+              && player.isCommandAvailable(androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM);
+          if (allowed) player.seekTo(position.longValue());
+          reply.success(allowed);
+          return;
+        }
         Integer target = call.argument("height");
         TreeSet<Integer> sizes = new TreeSet<>();
         TrackSelectionOverride selected = null;

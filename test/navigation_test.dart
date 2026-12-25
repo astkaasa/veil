@@ -93,6 +93,8 @@ void main() {
           await tap(t, find.byTooltip('提交搜索'));
         }
         final result = reader(t);
+        expect(Navigator.of(result.context).canPop(), isFalse);
+        expect(find.byType(AdaptiveShell), findsOneWidget);
         await tap(t, find.text('10 分钟以上'));
         await tap(t, find.text('筛选'));
         await tap(t, find.text('观看最多'));

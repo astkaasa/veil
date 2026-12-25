@@ -1,9 +1,44 @@
-name: Windows x64
-on: [push, workflow_dispatch]
+name: Veil manual checks and Windows x64
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
+  playback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.32.8
+          channel: stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: sudo apt-get update && sudo apt-get install -y libmpv2 ffmpeg
+      - name: Shared player and Android
+        run: |
+          flutter pub get
+          dart analyze lib test
+          flutter test --no-pub
+          javac -d build/site-tests tool/SitesTest.java android/app/src/main/java/app/lume/veil/Sites.java
+          java -ea -cp build/site-tests app.lume.veil.SitesTest
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" > android/local.properties
+          bash android/gradlew -p android :video_player_android:compileReleaseJavaWithJavac
+      - name: Desktop and real HLS
+        working-directory: desktop
+        env:
+          VEIL_REQUIRE_HLS: '1'
+        run: |
+          flutter pub get
+          node tool/check_snapshot.js
+          dart analyze lib test
+          flutter test --no-pub
   windows:
+    needs: playback
     runs-on: windows-2022
     timeout-minutes: 25
     steps:

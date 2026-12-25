@@ -9,7 +9,9 @@ final watched = <String, dynamic>{};
 final queries = <String, dynamic>{};
 final settingsVersion = ValueNotifier(0);
 final inPip = ValueNotifier(false);
-bool appLocked = false;
+final lockState = ValueNotifier(false);
+bool get appLocked => lockState.value;
+set appLocked(bool value) => lockState.value = value;
 bool get privateMode => prefs['private'] == true;
 bool get shieldEnabled =>
     prefs['lock'] == true || prefs['shield'] == true || privateMode;
@@ -96,5 +98,6 @@ double progressOf(Map m) => !hasLength(m)
     : ((m['pos'] as int) / (m['duration'] as int)).clamp(0, 1).toDouble();
 
 bool completed(Map m) =>
+    m['completed'] == true ||
     (m['duration'] as int) > 0 &&
-    (m['duration'] as int) - (m['pos'] as int) <= 5000;
+        (m['duration'] as int) - (m['pos'] as int) <= 5000;

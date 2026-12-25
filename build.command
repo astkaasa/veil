@@ -5,6 +5,13 @@ if command -v node >/dev/null; then node desktop/tool/check_snapshot.js; else ec
 root="$PWD"
 [[ $(uname -s) == Darwin ]] || { echo "This build requires macOS and Xcode."; exit 1; }
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+# Distribution is opt-in. Credentials stay in the macOS build keychain.
+identity="${VEIL_DEVELOPER_ID:-}"
+profile="${VEIL_NOTARY_PROFILE:-}"
+if [[ -n "$identity" || -n "$profile" ]]; then
+  [[ -n "$identity" && -n "$profile" ]] || { echo 'Set both VEIL_DEVELOPER_ID and VEIL_NOTARY_PROFILE for distribution.' >&2; exit 1; }
+  xcrun --find notarytool >/dev/null
+fi
 xcodebuild -version
 command -v pod >/dev/null || { echo "Install CocoaPods first (brew install cocoapods)."; exit 1; }
 if ! command -v flutter >/dev/null; then
@@ -28,6 +35,15 @@ app="$PWD/build/macos/Build/Products/Release/veil.app"
 test -x "$app/Contents/MacOS/veil"
 test -d "$app/Contents/Frameworks/App.framework"
 test -d "$app/Contents/Frameworks/FlutterMacOS.framework"
+if [[ -n "$identity" ]]; then
+  # Sign nested code inside out before sealing the app with its sandbox entitlements.
+  while IFS= read -r -d '' item; do
+    codesign --force --options runtime --timestamp --sign "$identity" "$item"
+  done < <(find "$app/Contents/Frameworks" -depth \
+    \( -type f -name '*.dylib' -o -type d -name '*.framework' \) -print0)
+  codesign --force --options runtime --timestamp --sign "$identity" \
+    --entitlements macos/Runner/Release.entitlements "$app"
+fi
 codesign --verify --deep --strict --verbose=2 "$app"
 archs="$(lipo -archs "$app/Contents/MacOS/veil")"
 for a in $archs; do
@@ -42,6 +58,15 @@ ditto "$app" "$tmp/image/Veil.app"
 ln -s /Applications "$tmp/image/Applications"
 file="Veil-3.1.7-macOS-${archs// /-}.dmg"
 hdiutil create -volname Veil -srcfolder "$tmp/image" -format UDZO "$tmp/$file"
+if [[ -n "$profile" ]]; then
+  codesign --force --timestamp --sign "$identity" "$tmp/$file"
+  xcrun notarytool submit "$tmp/$file" --keychain-profile "$profile" --wait
+  xcrun stapler staple "$tmp/$file"
+  xcrun stapler validate "$tmp/$file"
+  spctl --assess --type open --context context:primary-signature "$tmp/$file"
+else
+  echo 'Local build only. This disk image is not notarized.'
+fi
 hdiutil verify "$tmp/$file"
 mv "$tmp/$file" "$root/$file"
 cd "$root"

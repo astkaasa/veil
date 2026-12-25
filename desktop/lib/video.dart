@@ -10,6 +10,9 @@ import 'package:video_player_platform_interface/video_player_platform_interface.
 /// One mpv player per mounted video_player controller. This also serves the
 /// short-lived preview player, without a second playback UI or decoder path.
 class DesktopVideo extends VideoPlayerPlatform {
+  DesktopVideo() : _attachTexture = true;
+  DesktopVideo.headless() : _attachTexture = false;
+  final bool _attachTexture;
   final _videos = <int, _Video>{};
   int _next = 0;
 
@@ -26,7 +29,7 @@ class DesktopVideo extends VideoPlayerPlatform {
   @override
   Future<int> create(DataSource dataSource) async {
     final id = ++_next;
-    _videos[id] = _Video(dataSource);
+    _videos[id] = _Video(dataSource, _attachTexture);
     return id;
   }
 
@@ -37,6 +40,22 @@ class DesktopVideo extends VideoPlayerPlatform {
     if (player == null) return;
     yield player.state.duration;
     yield* player.stream.duration;
+  }
+
+  Future<bool> seekWithoutLength(String url, Duration to) async {
+    final video = _find(url);
+    final native = video?.player.platform;
+    if (video == null || native is! NativePlayer || to.isNegative) return false;
+    try {
+      if (await native.getProperty('seekable') != 'yes' ||
+          video.closed ||
+          video.player.state.duration > Duration.zero)
+        return false;
+      await video.player.seek(to);
+      return !video.closed;
+    } catch (_) {
+      return false;
+    }
   }
 
   List<int> heights(String url) => _find(url)?.tracks.keys.toList() ?? [];
@@ -107,7 +126,7 @@ class _Video {
       if ((t.h ?? 0) > 0 && t.image != true && t.albumart != true) t.h!: t,
   };
 
-  _Video(DataSource source)
+  _Video(DataSource source, bool attachTexture)
     : url = source.uri!,
       player = Player(
         configuration: PlayerConfiguration(
@@ -123,9 +142,11 @@ class _Video {
           ],
         ),
       ) {
-    controller = VideoController(player);
-    // Texture attachment uses a post-frame callback, even on a stationary grid.
-    WidgetsBinding.instance.scheduleFrame();
+    if (attachTexture) {
+      controller = VideoController(player);
+      // Textures attach on the next frame, even on a stationary grid.
+      WidgetsBinding.instance.scheduleFrame();
+    }
     final stream = player.stream;
     _listeners.addAll([
       stream.duration.listen((_) => _initialize()),
@@ -208,7 +229,10 @@ class _Video {
   void _error([String message = ""]) {
     if (!closed) {
       final category =
-          RegExp(r'401|403|forbidden', caseSensitive: false).hasMatch(message)
+          RegExp(
+            r'\b(401|403)\b|forbidden',
+            caseSensitive: false,
+          ).hasMatch(message)
           ? 'access_denied'
           : RegExp(r'timeout|timed out', caseSensitive: false).hasMatch(message)
           ? 'timeout'

@@ -299,8 +299,7 @@ class _ClipPreviewState extends State<ClipPreview> {
       try {
         await video.initialize().timeout(const Duration(seconds: 9));
         if (!mounted) return;
-        if (!video.lengthKnown)
-          video.watchLength(host.durations(video.dataSource));
+        video.watchLength(host.durations(video.dataSource));
         await video.setVolume(number("volume", 0) / 100);
         if (!mounted) return;
         await video.setLooping(!sample);

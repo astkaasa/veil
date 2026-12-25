@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -17,6 +19,7 @@ abstract class VeilPlatform {
   Future<void> save(String name, Object value);
   Future<void> clearSites() async {}
   Stream<Duration> durations(String url) => const Stream.empty();
+  Future<bool> seekWithoutLength(String url, Duration to) async => false;
   Future<List<int>> heights(String url);
   Future<bool> chooseHeight(String url, int height);
   Future<String?> cookies(String url);
@@ -46,22 +49,58 @@ class AndroidPlatform extends VeilPlatform {
   @override
   Future<void> clearSites() => bridge.invokeMethod<void>('clearSites');
   @override
-  Stream<Duration> durations(String url) async* {
-    // Media3 may initially report TIME_UNSET for a VOD playlist.
-    for (int i = 0; i < 24; i++) {
-      await Future<void>.delayed(Duration(milliseconds: i < 5 ? 200 : 1000));
-      try {
-        final millis = await tracks.invokeMethod<int>('duration', {'uri': url});
-        if (millis == null) return;
-        if (millis > 0) {
-          yield Duration(milliseconds: millis);
+  Stream<Duration> durations(String url) {
+    // Probe early for TIME_UNSET, then back off. A known duration may still
+    // change on a growing playlist. Cancel the timer with the controller.
+    late StreamController<Duration> stream;
+    Timer? timer;
+    int reads = 0, previous = 0;
+    void schedule() {
+      final delay = previous > 0
+          ? 15000
+          : reads < 5
+          ? 200
+          : reads < 24
+          ? 1000
+          : 5000;
+      timer = Timer(Duration(milliseconds: delay), () async {
+        reads++;
+        try {
+          final ms = await tracks.invokeMethod<int>('duration', {'uri': url});
+          if (!stream.hasListener) return;
+          if (ms != null && ms > 0 && previous != ms) {
+            previous = ms;
+            stream.add(Duration(milliseconds: ms));
+          }
+        } on MissingPluginException {
+          unawaited(stream.close());
           return;
+        } on PlatformException {
+          // Retry transient failures while the player is alive.
         }
-      } on PlatformException {
-        return;
-      } on MissingPluginException {
-        return;
-      }
+        if (stream.hasListener) schedule();
+      });
+    }
+
+    stream = StreamController(
+      onListen: schedule,
+      onCancel: () => timer?.cancel(),
+    );
+    return stream.stream;
+  }
+
+  @override
+  Future<bool> seekWithoutLength(String url, Duration to) async {
+    try {
+      return await tracks.invokeMethod<bool>('seek', {
+            'uri': url,
+            'position': to.inMilliseconds,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

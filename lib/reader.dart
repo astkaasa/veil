@@ -79,8 +79,10 @@ class Reader extends StatefulWidget {
     this.visit,
     this.select,
     this.isTab = false,
+    this.onSearch,
   });
   final bool active, isTab;
+  final ValueChanged<PageVisit>? onSearch;
   final PageVisit? visit;
   final int section;
   final void Function(int, int)? select;
@@ -509,6 +511,11 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     if (!mounted || link == null || link.isEmpty || link == url) return;
     suspend();
     cancelResolve();
+    if (widget.onSearch != null && searchTerm(link) != null) {
+      if (restore == null) forwardHistory.clear();
+      widget.onSearch!(restore ?? PageVisit(link));
+      return;
+    }
     await pushReader(context, link, widget.loader, restore: restore);
     if (mounted) {
       if (privateMode) {
@@ -744,7 +751,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     // Modal sheets change the navigator stack, not the identity of this page.
-    final back = ModalRoute.of(context)?.isFirst == false;
+    final back =
+        widget.visit != null || ModalRoute.of(context)?.isFirst == false;
     final b = bookmark;
     return DesktopButtons(
       onForward: forward,
@@ -1014,6 +1022,17 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       info = {'error': 'engine'};
     }
     if (!mounted || ticket != requestId || page != p) return;
+    // Closing a desktop site window is not a request to reopen the exact
+    // same denied URL. The WebView owns its session, not the HLS decoder.
+    final current = movie.currentState;
+    if (host.desktop &&
+        current != null &&
+        current.accessDenied &&
+        (info?['agent'] == null || info?['agent'] == p.agent) &&
+        info?['url'] == current.video?.dataSource) {
+      notify('此视频需要站点会话，请在站点播放器中观看');
+      return;
+    }
     if (!acceptStream(p, info)) {
       if (info?['error'] == 'webview') {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1043,10 +1062,9 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       }
       return;
     }
-    final current = movie.currentState;
     setState(() {});
     if (current != null) {
-      await current.load('自动', current.video?.value.position ?? Duration.zero);
+      await current.load('自动', current.resumePosition);
     }
   }
 

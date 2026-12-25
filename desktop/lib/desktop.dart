@@ -223,6 +223,9 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   }
 
   @override
+  Future<bool> seekWithoutLength(String url, Duration to) =>
+      video.seekWithoutLength(url, to);
+  @override
   Stream<Duration> durations(String url) => video.durations(url);
   @override
   Future<void> fullscreen(bool enabled) => windowManager.setFullScreen(enabled);

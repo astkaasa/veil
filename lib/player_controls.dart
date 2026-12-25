@@ -30,7 +30,7 @@ class _ControlState extends State<_Controls> {
   Duration anchor = Duration.zero;
   double moved = 0, levelDelta = 0;
   int get total => v.value.duration.inMilliseconds.clamp(1, 1 << 52);
-  bool get playing => v.value.isPlaying;
+  bool get playing => v.playing;
   bool playingBefore = false;
   bool get autoPip =>
       !appLocked &&
@@ -94,8 +94,6 @@ class _ControlState extends State<_Controls> {
   }
 
   Timer? repeatGate, volumeGate;
-  Duration? jumpTarget;
-  bool seeking = false;
   double tapFraction = .5;
 
   bool get canJump =>
@@ -116,42 +114,42 @@ class _ControlState extends State<_Controls> {
   void jump(int seconds) {
     if (!canJump) return;
     if (!v.lengthKnown) {
-      v.deferStep(Duration(seconds: seconds));
-      banner(v.seekUnavailable ? '暂不支持跳转' : '获取时长后跳转');
+      unawaited(seek(v.deferStep(Duration(seconds: seconds))));
       reveal();
       return;
     }
-    final base = jumpTarget ?? v.value.position;
+    final base = v.target;
     final next = Duration(
       milliseconds: (base.inMilliseconds + seconds * 1000).clamp(0, total),
     );
     if (next == base) return;
-    jumpTarget = next;
     final delta = (next - base).inSeconds;
     banner('${delta > 0 ? '+' : ''}$delta 秒   ${clockText(next)}');
     reveal();
-    if (!seeking) unawaited(flushJump());
+    unawaited(seek(v.userSeek(next)));
   }
 
-  Future<void> flushJump() async {
-    seeking = true;
+  Future<void> seek(Future<void> request) async {
     try {
-      while (canJump && jumpTarget != null) {
-        final position = jumpTarget!;
-        await v.seekTo(position);
-        if (jumpTarget == position) break;
+      await request;
+      if (canJump && !v.lengthKnown) {
+        banner(
+          v.seekUnavailable
+              ? '暂不支持跳转'
+              : v.hasManualIntent
+              ? '获取时长后跳转'
+              : clockText(v.current),
+        );
       }
-    } catch (_) {
-      jumpTarget = null;
+    } on PlatformException {
       if (canJump) banner('跳转失败');
-    } finally {
-      seeking = false;
-      if (mounted && jumpTarget != null) setState(() => jumpTarget = null);
     }
   }
 
   KeyEventResult onKey(KeyEvent event) {
     if (!mounted ||
+        v.value.hasError ||
+        widget.owner.video != v ||
         event is KeyUpEvent ||
         inPip.value ||
         !host.foreground ||
@@ -233,7 +231,6 @@ class _ControlState extends State<_Controls> {
 
   void start() {
     if (locked || target != null) return;
-    jumpTarget = null;
     anchor = v.current;
     moved = 0;
     target = anchor;
@@ -252,7 +249,7 @@ class _ControlState extends State<_Controls> {
     if (!v.lengthKnown) return;
     seekTimer ??= Timer(const Duration(milliseconds: 200), () {
       seekTimer = null;
-      if (mounted && target != null) v.seekTo(target!);
+      if (mounted && target != null) unawaited(seek(v.userSeek(target!)));
     });
   }
 
@@ -263,8 +260,7 @@ class _ControlState extends State<_Controls> {
     final to = cancel ? anchor : target!;
     setState(() => target = null);
     if (!cancel || v.lengthKnown) {
-      if (!v.lengthKnown) banner(v.seekUnavailable ? '暂不支持跳转' : '获取时长后跳转');
-      await v.userSeek(to);
+      await seek(v.userSeek(to));
     }
     if (mounted &&
         wasPlaying &&
@@ -307,7 +303,6 @@ class _ControlState extends State<_Controls> {
   @override
   void dispose() {
     FocusManager.instance.removeEarlyKeyEventHandler(onKey);
-    jumpTarget = null;
     repeatGate?.cancel();
     volumeGate?.cancel();
     v.removeListener(changed);
@@ -408,11 +403,7 @@ class _ControlState extends State<_Controls> {
                 ),
               LinearProgressIndicator(
                 value:
-                    (target ?? jumpTarget ?? s.position).inMilliseconds.clamp(
-                      0,
-                      total,
-                    ) /
-                    total,
+                    (target ?? v.target).inMilliseconds.clamp(0, total) / total,
                 color: const Color(0xff43e0bd),
                 backgroundColor: s.buffered.isEmpty
                     ? Colors.white38
@@ -420,10 +411,7 @@ class _ControlState extends State<_Controls> {
               ),
               Align(
                 alignment: Alignment(
-                  (target ?? jumpTarget ?? s.position).inMilliseconds.clamp(
-                            0,
-                            total,
-                          ) *
+                  (target ?? v.target).inMilliseconds.clamp(0, total) *
                           2 /
                           total -
                       1,
@@ -554,7 +542,6 @@ class _ControlState extends State<_Controls> {
                         : (d) => vertical(d.delta.dy, height),
                   ),
                   if (target == null &&
-                      !seeking &&
                       !v.confirming &&
                       s.isBuffering &&
                       playing &&
@@ -649,9 +636,7 @@ class _ControlState extends State<_Controls> {
                                   playing ? Icons.pause : Icons.play_arrow,
                                   toggle,
                                 ),
-                                Text(
-                                  clockText(target ?? jumpTarget ?? s.position),
-                                ),
+                                Text(clockText(target ?? v.target)),
                                 const SizedBox(width: 7),
                                 Expanded(child: timeline(s, owner)),
                                 const SizedBox(width: 7),
