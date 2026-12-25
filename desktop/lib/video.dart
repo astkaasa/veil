@@ -76,8 +76,17 @@ class DesktopVideo extends VideoPlayerPlatform {
   @override
   Future<void> pause(int playerId) async => _videos[playerId]?.player.pause();
   @override
-  Future<void> seekTo(int playerId, Duration position) async =>
-      _videos[playerId]?.player.seek(position);
+  Future<void> seekTo(int playerId, Duration position) async {
+    final player = _videos[playerId]?.player;
+    // video_player calls seekTo(0) on play when both position and length
+    // are zero. Do not reopen an HLS segment while duration is unknown.
+    if (player == null ||
+        (position == Duration.zero && player.state.duration <= Duration.zero)) {
+      return;
+    }
+    await player.seek(position);
+  }
+
   @override
   Future<void> setLooping(int playerId, bool looping) async => _videos[playerId]
       ?.player
@@ -99,7 +108,6 @@ class _Video {
   late final VideoController controller;
   final events = StreamController<VideoEvent>();
   final _listeners = <StreamSubscription<dynamic>>[];
-  Timer? _metadata;
   bool ready = false, closed = false;
 
   Map<int, VideoTrack> get tracks => {
@@ -168,6 +176,12 @@ class _Video {
 
   Future<void> _open(DataSource source) async {
     try {
+      final backend = player.platform;
+      if (backend is NativePlayer) {
+        // Keep accurate seeking, but skip rendering frames before the target.
+        await backend.setProperty('hr-seek-framedrop', 'yes');
+        if (closed) return;
+      }
       await player.open(
         Media(url, httpHeaders: source.httpHeaders),
         play: false,
@@ -178,19 +192,13 @@ class _Video {
     }
   }
 
-  void _initialize({bool allowUnknown = false}) {
+  void _initialize() {
     if (ready || closed) return;
     final state = player.state;
     final width = state.videoParams.dw ?? 0, height = state.videoParams.dh ?? 0;
     if (width <= 0 || height <= 0) return;
-    if (!allowUnknown && state.duration <= Duration.zero) {
-      _metadata ??= Timer(
-        const Duration(seconds: 2),
-        () => _initialize(allowUnknown: true),
-      );
-      return;
-    }
-    _metadata?.cancel();
+    // Movie subscribes to durations() for late VOD metadata. A playable
+    // frame should never wait for the length of the entire playlist.
     ready = true;
     _emit(
       VideoEvent(
@@ -228,7 +236,6 @@ class _Video {
   }
 
   Future<void> dispose() async {
-    _metadata?.cancel();
     closed = true;
     await Future.wait(_listeners.map((listener) => listener.cancel()));
     await player.dispose();

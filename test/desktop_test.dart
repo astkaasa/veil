@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +13,15 @@ import 'package:veil/player.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 import 'player_test.dart' show FakeMedia;
+
+class _SlowMedia extends FakeMedia {
+  final gate = Completer<void>();
+  @override
+  Future<void> seekTo(int playerId, Duration position) async {
+    await super.seekTo(playerId, position);
+    await gate.future;
+  }
+}
 
 class _Desktop extends AndroidPlatform {
   @override
@@ -124,6 +135,36 @@ void main() {
     expect(media.disposed, 1);
   });
 
+  testWidgets('repeat coalesces pending seeks and clamps to duration', (
+    t,
+  ) async {
+    final slow = _SlowMedia()..duration = const Duration(seconds: 27);
+    VideoPlayerPlatform.instance = slow;
+    final page = Catalog('${homes.first}view_video.php?viewkey=abc', 'Test')
+      ..sources['720p'] = 'https://example.org/test.mp4';
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Movie(page, {}))));
+    await t.pump();
+    await t.pump();
+    const right = LogicalKeyboardKey.arrowRight;
+    await t.sendKeyDownEvent(right);
+    await t.sendKeyRepeatEvent(right);
+    await t.pump();
+    expect(find.textContaining('00:10'), findsWidgets);
+    for (var i = 0; i < 2; i++) {
+      await t.pump(const Duration(milliseconds: 125));
+      await t.sendKeyRepeatEvent(right);
+    }
+    await t.sendKeyUpEvent(right);
+    expect(slow.positions.single.inSeconds, 10);
+    slow.gate.complete();
+    await t.pump();
+    expect(slow.positions.map((e) => e.inSeconds), [10, 27]);
+    desktop.foreground = false;
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(slow.positions.length, 2);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('playback keys and full screen belong to active player', (
     t,
   ) async {
@@ -145,7 +186,15 @@ void main() {
       isFalse,
     );
     await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    expect(media.positions.last.inSeconds, greaterThanOrEqualTo(5));
+    expect(media.positions.last.inSeconds, 10);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    expect(media.positions.last.inSeconds, 40);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(media.positions.last.inSeconds, 10);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(media.positions.last, Duration.zero);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     expect(media.volumes.last, closeTo(0.95, .001));
     await t.sendKeyEvent(LogicalKeyboardKey.keyF);

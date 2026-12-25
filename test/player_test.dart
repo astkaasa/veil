@@ -1,6 +1,7 @@
 import 'package:veil/quality.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:veil/catalog.dart';
@@ -141,9 +142,44 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('phone edge double taps and hardware arrows share jumps', (
+    t,
+  ) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      bridge,
+      (call) async => null,
+    );
+    final page = Catalog('${homes[0]}view_video.php?viewkey=abc', 'Example')
+      ..sources['720p'] = 'https://example.com/master.m3u8';
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Movie(page, {}))));
+    await t.pump();
+    await t.pump();
+    final bounds = t.getRect(find.byKey(const ValueKey('surface')));
+    Future<void> twice(double x) async {
+      final point = Offset(bounds.left + bounds.width * x, bounds.center.dy);
+      await t.tapAt(point);
+      await t.pump(const Duration(milliseconds: 80));
+      await t.tapAt(point);
+      await t.pump();
+    }
+
+    await twice(.85);
+    expect(media.positions.last.inSeconds, 10);
+    await twice(.15);
+    expect(media.positions.last, Duration.zero);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftRight);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftRight);
+    expect(media.positions.last.inSeconds, 30);
+    await t.pump(const Duration(milliseconds: 60));
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('late duration seeks once and keeps later playback position', (
     tester,
   ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final old = host;
     final lateHost = LateDurationHost();
     host = lateHost;
@@ -159,6 +195,8 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    expect(media.plays, [1]);
+    expect(media.positions.where((p) => p > Duration.zero), isEmpty);
     lateHost.updates.add(const Duration(minutes: 2));
     await tester.pump();
     lateHost.updates.add(const Duration(minutes: 3));

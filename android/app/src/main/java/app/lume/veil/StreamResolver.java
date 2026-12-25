@@ -78,6 +78,7 @@ final class StreamResolver extends WebViewClient {
             // Keep a normal mobile viewport behind Flutter for lazy player layout.
             ViewGroup root=owner.findViewById(android.R.id.content);
             root.addView(w,0,new ViewGroup.LayoutParams(-1,-1));
+            probes=0;
             main.postDelayed(timeout,25000);
             w.loadUrl(url);
         } catch (RuntimeException ex) { fail("engine"); }
@@ -92,10 +93,11 @@ final class StreamResolver extends WebViewClient {
     }
     @Override public void onPageCommitVisible(WebView w,String url){ schedule(w); }
     @Override public void onPageFinished(WebView w,String url){ schedule(w); }
+    private int probes;
     private void schedule(WebView w){
         if(w!=view)return;
         main.removeCallbacks(probe);
-        main.postDelayed(probe,200);
+        main.post(probe);
     }
     private void inspect(){
         final WebView w=view;
@@ -110,7 +112,7 @@ final class StreamResolver extends WebViewClient {
                 return;
             }
             main.removeCallbacks(probe);
-            main.postDelayed(probe,750);
+            main.postDelayed(probe,probes++ < 5 ? 180 : 750);
         });
     }
     @Override public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e) {

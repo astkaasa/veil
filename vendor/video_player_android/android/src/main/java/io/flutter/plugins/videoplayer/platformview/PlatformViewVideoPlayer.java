@@ -51,6 +51,7 @@ public class PlatformViewVideoPlayer extends VideoPlayer {
         () -> {
           ExoPlayer.Builder builder =
               new ExoPlayer.Builder(context)
+                  .setLoadControl(playbackBuffer())
                   .setMediaSourceFactory(asset.getMediaSourceFactory(context));
           return builder.build();
         });

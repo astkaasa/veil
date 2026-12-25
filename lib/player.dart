@@ -388,7 +388,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         if (!mounted || video != v) return;
         if (initial && widget.active) hintResume(position);
       }
-      await v.setPlaybackSpeed(speed);
+      if (speed != 1) await v.setPlaybackSpeed(speed);
       if (!mounted || video != v) return;
       update(() => ready = true);
       unawaited(discover(v));

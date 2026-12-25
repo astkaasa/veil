@@ -49,7 +49,7 @@ class _ControlState extends State<_Controls> {
   void initState() {
     super.initState();
     v.addListener(changed);
-    if (host.desktop) FocusManager.instance.addEarlyKeyEventHandler(onKey);
+    FocusManager.instance.addEarlyKeyEventHandler(onKey);
     playingBefore = playing;
     arm(autoPip);
     schedule();
@@ -87,9 +87,71 @@ class _ControlState extends State<_Controls> {
     });
   }
 
+  Timer? repeatGate, resetJump;
+  Duration? jumpTarget;
+  bool seeking = false;
+  double tapFraction = .5;
+
+  bool get canJump =>
+      mounted &&
+      host.foreground &&
+      widget.owner.mounted &&
+      widget.owner.widget.active &&
+      widget.owner.video == v &&
+      !locked &&
+      !appLocked &&
+      !inPip.value &&
+      target == null &&
+      !v.value.hasError &&
+      ModalRoute.of(context)?.isCurrent == true;
+
+  // A decoder can report the old position for several frames after a seek.
+  // Accumulate against the requested position and keep only the newest request.
+  void jump(int seconds) {
+    if (!canJump || v.value.duration <= Duration.zero) return;
+    final base = jumpTarget ?? v.value.position;
+    final next = Duration(
+      milliseconds: (base.inMilliseconds + seconds * 1000).clamp(0, total),
+    );
+    if (next == base) return;
+    resetJump?.cancel();
+    jumpTarget = next;
+    final delta = (next - base).inSeconds;
+    banner('${delta > 0 ? '+' : ''}$delta 秒   ${clockText(next)}');
+    reveal();
+    if (!seeking) unawaited(flushJump());
+  }
+
+  Future<void> flushJump() async {
+    seeking = true;
+    try {
+      while (canJump && jumpTarget != null) {
+        final position = jumpTarget!;
+        await v.seekTo(position);
+        if (jumpTarget == position) break;
+      }
+    } catch (_) {
+      jumpTarget = null;
+      if (canJump) banner('跳转失败');
+    } finally {
+      seeking = false;
+      if (mounted && jumpTarget != null) {
+        resetJump = Timer(
+          const Duration(milliseconds: 400),
+          () => setState(() => jumpTarget = null),
+        );
+      }
+    }
+  }
+
   KeyEventResult onKey(KeyEvent event) {
     if (!mounted ||
         event is KeyUpEvent ||
+        inPip.value ||
+        !host.foreground ||
+        FocusManager.instance.primaryFocus?.context
+                ?.findAncestorWidgetOfExactType<EditableText>() !=
+            null ||
         !widget.owner.widget.active ||
         locked ||
         ModalRoute.of(context)?.isCurrent != true ||
@@ -107,13 +169,16 @@ class _ControlState extends State<_Controls> {
       if (event is KeyDownEvent) widget.expand();
     } else if (key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight) {
-      final step = key == LogicalKeyboardKey.arrowRight ? 5000 : -5000;
-      final pos = Duration(
-        milliseconds: (v.value.position.inMilliseconds + step).clamp(0, total),
+      if (event is KeyRepeatEvent && repeatGate?.isActive == true) {
+        return KeyEventResult.handled;
+      }
+      repeatGate?.cancel();
+      repeatGate = Timer(
+        const Duration(milliseconds: 120),
+        () => repeatGate = null,
       );
-      v.seekTo(pos);
-      banner(clockText(pos));
-      reveal();
+      final step = HardwareKeyboard.instance.isShiftPressed ? 30 : 10;
+      jump(key == LogicalKeyboardKey.arrowRight ? step : -step);
     } else if (key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown) {
       final volume =
@@ -154,6 +219,7 @@ class _ControlState extends State<_Controls> {
 
   void start() {
     if (locked || target != null) return;
+    jumpTarget = null;
     anchor = v.value.position;
     moved = 0;
     target = anchor;
@@ -217,7 +283,10 @@ class _ControlState extends State<_Controls> {
 
   @override
   void dispose() {
-    if (host.desktop) FocusManager.instance.removeEarlyKeyEventHandler(onKey);
+    FocusManager.instance.removeEarlyKeyEventHandler(onKey);
+    jumpTarget = null;
+    repeatGate?.cancel();
+    resetJump?.cancel();
     v.removeListener(changed);
     hide?.cancel();
     feedbackTimer?.cancel();
@@ -288,7 +357,10 @@ class _ControlState extends State<_Controls> {
                 ),
               LinearProgressIndicator(
                 value:
-                    (target ?? s.position).inMilliseconds.clamp(0, total) /
+                    (target ?? jumpTarget ?? s.position).inMilliseconds.clamp(
+                      0,
+                      total,
+                    ) /
                     total,
                 color: const Color(0xff43e0bd),
                 backgroundColor: s.buffered.isEmpty
@@ -297,7 +369,10 @@ class _ControlState extends State<_Controls> {
               ),
               Align(
                 alignment: Alignment(
-                  (target ?? s.position).inMilliseconds.clamp(0, total) *
+                  (target ?? jumpTarget ?? s.position).inMilliseconds.clamp(
+                            0,
+                            total,
+                          ) *
                           2 /
                           total -
                       1,
@@ -383,7 +458,22 @@ class _ControlState extends State<_Controls> {
                         reveal();
                       }
                     },
-                    onDoubleTap: locked ? null : toggle,
+                    onDoubleTapDown: locked
+                        ? null
+                        : (d) {
+                            tapFraction = d.localPosition.dx / width;
+                          },
+                    onDoubleTap: locked
+                        ? null
+                        : () {
+                            if (tapFraction < .3) {
+                              jump(-10);
+                            } else if (tapFraction > .7) {
+                              jump(10);
+                            } else {
+                              toggle();
+                            }
+                          },
                     onLongPressStart: locked ? null : (_) => fast(true),
                     onLongPressEnd: (_) => fast(false),
                     onLongPressCancel: () => fast(false),
@@ -504,7 +594,9 @@ class _ControlState extends State<_Controls> {
                                   playing ? Icons.pause : Icons.play_arrow,
                                   toggle,
                                 ),
-                                Text(clockText(target ?? s.position)),
+                                Text(
+                                  clockText(target ?? jumpTarget ?? s.position),
+                                ),
                                 const SizedBox(width: 7),
                                 Expanded(child: timeline(s, owner)),
                                 const SizedBox(width: 7),
