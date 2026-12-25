@@ -89,10 +89,11 @@ void recordSearch(int site, String text) {
   persist('queries', queries);
 }
 
-double progressOf(Map m) =>
-    ((m['pos'] as int) / (m['duration'] as int).clamp(1, 1 << 52))
-        .clamp(0, 1)
-        .toDouble();
+bool hasLength(Map m) => (m['duration'] as int) > 0;
+
+double progressOf(Map m) => !hasLength(m)
+    ? 0
+    : ((m['pos'] as int) / (m['duration'] as int)).clamp(0, 1).toDouble();
 
 bool completed(Map m) =>
     (m['duration'] as int) > 0 &&

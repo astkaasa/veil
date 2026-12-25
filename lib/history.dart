@@ -195,7 +195,9 @@ class HistoryState extends State<WatchHistory> with LocalList<WatchHistory> {
     final label = done
         ? '已看完'
         : widget.progress.containsKey(k)
-        ? '继续观看 $pos · ${(fraction * 100).round()}%'
+        ? hasLength(m)
+              ? '继续观看 $pos · ${(fraction * 100).round()}%'
+              : '继续观看 $pos'
         : '已看 $pos';
     return ListTile(
       leading: Icon(
@@ -215,7 +217,7 @@ class HistoryState extends State<WatchHistory> with LocalList<WatchHistory> {
             '${sourceNames[site]} · $label',
             style: TextStyle(fontSize: 12, color: c.onSurfaceVariant),
           ),
-          if (!done)
+          if (!done && hasLength(m))
             Padding(
               padding: const EdgeInsets.only(top: 5, bottom: 4),
               child: LinearProgressIndicator(

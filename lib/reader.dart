@@ -1451,6 +1451,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                           child: Text(
                             completed(seen)
                                 ? '已看完'
+                                : !hasLength(seen)
+                                ? '看过 ${clockText(Duration(milliseconds: seen['pos']))}'
                                 : '看过 ${(progressOf(seen) * 100).round()}%',
                             style: const TextStyle(
                               color: Colors.white,
@@ -1460,15 +1462,16 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: LinearProgressIndicator(
-                        value: progressOf(seen),
-                        minHeight: 3,
+                    if (hasLength(seen))
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: LinearProgressIndicator(
+                          value: progressOf(seen),
+                          minHeight: 3,
+                        ),
                       ),
-                    ),
                   ],
                   if (item.time.isNotEmpty)
                     Positioned(

@@ -1,4 +1,4 @@
-# Veil 3.1.6
+# Veil 3.1.7
 
 Android、Windows、macOS 和 Linux 共用根目录的 `lib/`，包括列表、搜索、筛选、收藏、历史、播放控制、配置恢复和播放器来源校验。安卓入口为 `lib/main.dart`，桌面入口为 `desktop/lib/main.dart`。两个 pubspec 版本应同步更新，依赖锁分别维护。
 
@@ -13,9 +13,9 @@ Android、Windows、macOS 和 Linux 共用根目录的 `lib/`，包括列表、�
 | 系统 | 命令 | 产物 |
 | --- | --- | --- |
 | Android ARM64 | `bash build-android.sh` | `build/app/outputs/flutter-apk/app-release.apk` |
-| Windows x64 | `.\build.cmd` | `Veil-3.1.6-windows-x64.zip` |
-| macOS | `bash build.command` | `Veil-3.1.6-macOS-*.dmg` 和 SHA-256 文件 |
-| Debian / Ubuntu | `bash build-linux.sh` | `build/Veil-3.1.6-*.deb` |
+| Windows x64 | `.\build.cmd` | `Veil-3.1.7-windows-x64.zip` |
+| macOS | `bash build.command` | `Veil-3.1.7-macOS-*.dmg` 和 SHA-256 文件 |
+| Debian / Ubuntu | `bash build-linux.sh` | `build/Veil-3.1.7-*.deb` |
 
 - Android 7.0+ 需要 JDK 17、Android SDK 35。根目录的 Flutter 工程使用 `vendor/video_player_android` 内保留原许可证的 Media3 插件，支持清晰度选择、时长更新和缓冲状态恢复。测试包使用本机调试证书，覆盖安装需相同签名，私钥不入库。
 - Windows 需要 Visual Studio 2022 的「使用 C++ 的桌面开发」及 Windows SDK。启用开发人员模式以创建插件符号链接。解压时保留所有 DLL 和 data 文件夹，运行 veil.exe。请安装 Microsoft Edge WebView2 Runtime 111 或更高版本和 Visual C++ x64 运行库。
@@ -28,11 +28,15 @@ Android、Windows、macOS 和 Linux 共用根目录的 `lib/`，包括列表、�
 
 Android 使用系统 WebView，Windows 使用 WebView2，macOS 使用 WKWebView，Linux 使用 WebKitGTK。浏览器管理站点数据。登录与人机验证相互独立。外部浏览器的登录不会同步，清除应用列表缓存也不会退出站点账号。
 
-## 3.1.6 回归要点
+## 3.1.7 回归要点
+
+- 总时长未知时，已播放时间应继续走动，时间推进时不应显示卡顿转圈。历史和列表只显示已看时间，直到获得总时长后再显示百分比。无痕模式不记录。
+- 在有章节的视频上检查「上一处 / 下一处」。总时长未知时保留带时间戳的章节，热度峰值等时长确定后再计算。跳转等待时长超过 8 秒会取消请求并提供站点播放入口，避免稍后突然跳转。
+- 全屏中遇到访问被拒时，可以直接选择站点播放器或刷新播放源。测试网络和缓存预览的时长补全以及退出后监听释放。
 
 - 时长未返回时，进度条可暂存百分比，方向键可累计相对位移。手动跳转优先于历史续播。暂停再播放不应回到片头。检查 401/403 时能否从错误提示直接切到站点播放器。
 - Android 出现再缓冲后，同一播放器后续跳转采用 Media3 默认缓冲门槛。在弱网下检查首帧和连续跳转。
-- 在安装了 libmpv 的 Linux 上，可在 desktop 目录用 `VEIL_HLS_SAMPLE=/absolute/path/test.m3u8 flutter test test/hls_test.dart` 运行本地 HLS 测试。使用 15 秒以上、带视频轨的点播列表，分片需在本地可读。测试通过延后传递时长模拟元数据晚到，使用真实 libmpv 解码，不创建显示窗口。
+- Linux 上安装 libmpv2 和 FFmpeg 后，桌面测试会自动生成本地 HLS 测试片并验证播放。也可在 desktop 目录用 `VEIL_HLS_SAMPLE=/absolute/path/test.m3u8 flutter test test/hls_test.dart` 运行本地 HLS 测试。使用 15 秒以上、带视频轨的点播列表，分片需在本地可读。测试通过延后传递时长模拟元数据晚到，使用真实 libmpv 解码，不创建显示窗口。
 
 - 检查首次起播、时长延迟返回时的续播和弱网卡顿恢复。暂停时连续按方向键或 Shift 加方向键，确认跳转后仍暂停，且进度不会越过片头或片尾。
 

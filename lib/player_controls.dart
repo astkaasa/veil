@@ -55,8 +55,14 @@ class _ControlState extends State<_Controls> {
     schedule();
   }
 
+  bool _showedFallback = false;
   void changed() {
     if (!mounted) return;
+    if (v.seekUnavailable && !_showedFallback) {
+      _showedFallback = true;
+      visible = true;
+      schedule();
+    }
     if (playingBefore != playing) {
       playingBefore = playing;
       arm(autoPip);
@@ -111,7 +117,7 @@ class _ControlState extends State<_Controls> {
     if (!canJump) return;
     if (!v.lengthKnown) {
       v.deferStep(Duration(seconds: seconds));
-      banner('获取时长后跳转');
+      banner(v.seekUnavailable ? '暂不支持跳转' : '获取时长后跳转');
       reveal();
       return;
     }
@@ -257,7 +263,7 @@ class _ControlState extends State<_Controls> {
     final to = cancel ? anchor : target!;
     setState(() => target = null);
     if (!cancel || v.lengthKnown) {
-      if (!v.lengthKnown) banner('获取时长后跳转');
+      if (!v.lengthKnown) banner(v.seekUnavailable ? '暂不支持跳转' : '获取时长后跳转');
       await v.userSeek(to);
     }
     if (mounted &&
@@ -339,7 +345,11 @@ class _ControlState extends State<_Controls> {
             unawaited(v.userSeek(v.value.duration * fraction));
           } else {
             v.deferFraction(fraction);
-            banner('获取时长后跳至 ${(100 * fraction).round()}%');
+            banner(
+              v.seekUnavailable
+                  ? '暂不支持跳转'
+                  : '获取时长后跳至 ${(100 * fraction).round()}%',
+            );
           }
           reveal();
         }
@@ -442,21 +452,12 @@ class _ControlState extends State<_Controls> {
             final useSite =
                 _accessDenied(s.errorDescription) &&
                 owner.widget.onSitePlayer != null;
-            return Center(
-              child: TextButton(
-                onPressed: widget.expanded
-                    ? widget.expand
-                    : useSite
-                    ? owner.widget.onSitePlayer
-                    : owner.widget.onRetry,
-                child: Text(
-                  widget.expanded
-                      ? '返回重试'
-                      : useSite
-                      ? '播放源拒绝访问，点击使用站点播放器'
-                      : playbackFailure(s.errorDescription),
-                ),
-              ),
+            return owner.errorView(
+              useSite
+                  ? '播放源拒绝访问，点击使用站点播放器'
+                  : playbackFailure(s.errorDescription),
+              useSite: useSite,
+              expanded: widget.expanded,
             );
           }
           owner.updateMarks(s.duration);
@@ -553,6 +554,8 @@ class _ControlState extends State<_Controls> {
                         : (d) => vertical(d.delta.dy, height),
                   ),
                   if (target == null &&
+                      !seeking &&
+                      !v.confirming &&
                       s.isBuffering &&
                       playing &&
                       !s.isCompleted)
@@ -666,6 +669,34 @@ class _ControlState extends State<_Controls> {
                                 ),
                               ],
                             ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (v.seekUnavailable &&
+                      visible &&
+                      !locked &&
+                      !boost &&
+                      target == null)
+                    Positioned(
+                      left: 8,
+                      right: 8,
+                      bottom: 48,
+                      child: Center(
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            backgroundColor: Colors.black87,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () => owner.runPlayerAction(
+                            owner.widget.onSitePlayer ??
+                                owner.widget.onRetry ??
+                                () => owner.load(owner.quality, v.current),
+                          ),
+                          child: Text(
+                            owner.widget.onSitePlayer != null
+                                ? '无法获取时长，使用站点播放器'
+                                : '无法获取时长，重新加载',
                           ),
                         ),
                       ),

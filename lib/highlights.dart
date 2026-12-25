@@ -107,6 +107,10 @@ class Highlights {
   }
 
   List<Moment> moments(Duration duration) {
+    // Relative heat samples need a duration, absolute chapters do not.
+    if (duration <= Duration.zero) {
+      return chapters.toList()..sort((a, b) => a.at.compareTo(b.at));
+    }
     final result = chapters.where((m) => m.at < duration).toList();
     final count = heat.length;
     if (count >= 3) {

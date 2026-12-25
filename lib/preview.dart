@@ -246,7 +246,7 @@ class ClipPreview extends StatefulWidget {
 }
 
 class _ClipPreviewState extends State<ClipPreview> {
-  VideoPlayerController? controller;
+  PlaybackController? controller;
   HttpClient? client;
   Timer? cutoff;
   bool ready = false, retried = false;
@@ -290,7 +290,7 @@ class _ClipPreviewState extends State<ClipPreview> {
       }
       final options = VideoPlayerOptions(mixWithOthers: true);
       final video = controller = cached != null
-          ? VideoPlayerController.file(cached, videoPlayerOptions: options)
+          ? PlaybackController.file(cached, videoPlayerOptions: options)
           : PlaybackController(
               Uri.parse(url),
               httpHeaders: mediaHeaders(page, url),
@@ -299,6 +299,8 @@ class _ClipPreviewState extends State<ClipPreview> {
       try {
         await video.initialize().timeout(const Duration(seconds: 9));
         if (!mounted) return;
+        if (!video.lengthKnown)
+          video.watchLength(host.durations(video.dataSource));
         await video.setVolume(number("volume", 0) / 100);
         if (!mounted) return;
         await video.setLooping(!sample);

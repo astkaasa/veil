@@ -97,7 +97,6 @@ class Movie extends StatefulWidget {
 
 class MovieState extends State<Movie> with WidgetsBindingObserver {
   PlaybackController? video;
-  StreamSubscription<Duration>? _duration;
   bool suggestSite = false;
   String failure = '加载失败，点此重试';
   final _presentation = ValueNotifier(0);
@@ -248,7 +247,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   double speed = 1;
   bool failed = false, ready = false;
   late bool privateSession;
-  int? lastSaved;
+  (int, int)? lastSaved;
   Timer? save;
   late final key = videoKey(widget.page.url);
   @override
@@ -278,14 +277,18 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         !ready ||
         value == null ||
         !value.isInitialized ||
-        value.duration.inSeconds == 0) {
+        value.hasError)
       return;
-    }
-    if (lastSaved == value.position.inMilliseconds) return;
-    if (value.position.inSeconds < 3 && !widget.history.containsKey(key)) {
-      return;
-    }
-    lastSaved = value.position.inMilliseconds;
+    final known = value.duration > Duration.zero;
+    final previous = widget.history[key];
+    final pos = value.position.inMilliseconds;
+    // An early exit before a delayed resume should not replace saved progress
+    // with a few seconds of startup playback.
+    if (!known && (pos < 3000 || (previous != null && previous > pos))) return;
+    if (pos < 3000 && previous == null) return;
+    final snapshot = (pos, value.duration.inMilliseconds);
+    if (lastSaved == snapshot) return;
+    lastSaved = snapshot;
     if (value.position.inSeconds >= 3) {
       watched.remove(key);
       watched[key] = {
@@ -301,7 +304,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     final history = widget.history;
     history.remove(key);
     if (value.position.inSeconds >= 3 &&
-        (value.duration - value.position).inMilliseconds > 5000) {
+        (!known || (value.duration - value.position).inMilliseconds > 5000)) {
       history[key] = value.position.inMilliseconds;
     }
     if (history.length > 100) history.remove(history.keys.first);
@@ -335,7 +338,6 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     screen(false);
     nativeOptions = [];
     nativeChoice = null;
-    _duration?.cancel();
     final old = video;
     old?.removeListener(playbackChanged);
     quality = choice;
@@ -369,29 +371,22 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       final lateDuration = v.value.duration <= Duration.zero;
       if (lateDuration) {
         bool pendingResume = position > Duration.zero;
-        _duration = host.durations(widget.page.sources[choice]!).listen((
-          duration,
-        ) {
-          if (mounted &&
-              video == v &&
-              duration > Duration.zero &&
-              duration != v.value.duration) {
-            final requested = v.acceptDuration(duration);
+        v.watchLength(
+          host.durations(v.dataSource),
+          onLength: (requested, manual) {
+            if (!mounted || video != v) return;
+            final resume = pendingResume && !manual;
+            pendingResume = false;
+            if (!widget.active || appLocked) return;
             if (requested != null) {
-              pendingResume = false;
-              if (widget.active && !appLocked) {
-                unawaited(_resumeLate(v, requested, false));
-              }
-            } else if (pendingResume) {
-              pendingResume = false;
-              if (position < duration &&
-                  v.value.position < position &&
-                  widget.active) {
-                unawaited(_resumeLate(v, position, initial));
-              }
+              unawaited(_resumeLate(v, requested, false));
+            } else if (resume &&
+                position < v.value.duration &&
+                v.current < position) {
+              unawaited(_resumeLate(v, position, initial));
             }
-          }
-        });
+          },
+        );
       }
       if (!lateDuration &&
           position > Duration.zero &&
@@ -453,7 +448,6 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _duration?.cancel();
     save?.cancel();
     resumeTimer?.cancel();
     video?.removeListener(playbackChanged);
@@ -463,6 +457,59 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     remember();
     video?.dispose();
     super.dispose();
+  }
+
+  VoidCallback? _afterFullscreen;
+  void runPlayerAction(VoidCallback action) {
+    final route = fullRoute;
+    if (route == null) {
+      action();
+    } else if (route.isCurrent && _afterFullscreen == null) {
+      _afterFullscreen = action;
+      Navigator.of(context).pop();
+    }
+  }
+
+  Widget errorView(
+    String message, {
+    required bool useSite,
+    required bool expanded,
+  }) {
+    final site = widget.onSitePlayer;
+    void retry() =>
+        runPlayerAction(widget.onRetry ?? () => load(quality, Duration.zero));
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextButton(
+              onPressed: useSite && site != null
+                  ? () => runPlayerAction(site)
+                  : retry,
+              child: Text(message, style: const TextStyle(color: Colors.white)),
+            ),
+            Wrap(
+              alignment: WrapAlignment.center,
+              children: [
+                if (useSite)
+                  TextButton(onPressed: retry, child: const Text('刷新播放源')),
+                if (expanded && !useSite && site != null)
+                  TextButton(
+                    onPressed: () => runPlayerAction(site),
+                    child: const Text('站点播放器'),
+                  ),
+                if (expanded)
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('退出全屏'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> fullscreen() async {
@@ -493,11 +540,10 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
               builder: (_, _, _) {
                 if (!mounted) return const SizedBox.shrink();
                 if (failed) {
-                  return Center(
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('返回重试'),
-                    ),
+                  return errorView(
+                    failure,
+                    useSite: suggestSite,
+                    expanded: true,
                   );
                 }
                 if (!ready) {
@@ -520,6 +566,14 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       }
       entering = false;
+      final action = _afterFullscreen;
+      _afterFullscreen = null;
+      if (mounted &&
+          widget.active &&
+          !appLocked &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        action?.call();
+      }
     }
   }
 
@@ -592,11 +646,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   }
 
   Future<void> jumpMenu(BuildContext ctx, PlaybackController v) async {
-    final d = v.value.duration;
-    final pos = v.value.position;
-    final hasNames = marks.any((m) => m.named);
-    final hasUnnamed = marks.any((m) => !m.named);
-    bool namedOnly = hasNames;
+    bool? namedFilter;
     var input = '';
     String? error;
     final at = await showModalBottomSheet<Duration>(
@@ -604,121 +654,130 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (sheet) => StatefulBuilder(
-        builder: (sheet, redraw) {
-          final visible = marks.where((m) => !namedOnly || m.named);
-          final previous = visible
-              .where((m) => m.at < pos - const Duration(seconds: 2))
-              .lastOrNull;
-          final next = visible
-              .where((m) => m.at > pos + const Duration(seconds: 1))
-              .firstOrNull;
-          void seek() {
-            final parsed = readTime(input);
-            if (parsed == null ||
-                (v.lengthKnown && parsed >= v.value.duration)) {
-              redraw(
-                () => error = v.lengthKnown
-                    ? '请输入 00:00 到 ${time(v.value.duration)} 之间的时间'
-                    : '请输入有效时间，例如 01:30',
-              );
-            } else {
-              Navigator.pop(sheet, parsed);
+      builder: (sheet) => ValueListenableBuilder<VideoPlayerValue>(
+        valueListenable: v,
+        builder: (_, state, _) => StatefulBuilder(
+          builder: (sheet, redraw) {
+            final d = state.duration;
+            final pos = state.position;
+            updateMarks(d);
+            final hasNames = marks.any((m) => m.named);
+            final hasUnnamed = marks.any((m) => !m.named);
+            final namedOnly = hasNames && (namedFilter ?? true);
+            final visible = marks.where((m) => !namedOnly || m.named);
+            final previous = visible
+                .where((m) => m.at < pos - const Duration(seconds: 2))
+                .lastOrNull;
+            final next = visible
+                .where((m) => m.at > pos + const Duration(seconds: 1))
+                .firstOrNull;
+            void seek() {
+              final parsed = readTime(input);
+              if (parsed == null ||
+                  (v.lengthKnown && parsed >= v.value.duration)) {
+                redraw(
+                  () => error = v.lengthKnown
+                      ? '请输入 00:00 到 ${time(v.value.duration)} 之间的时间'
+                      : '请输入有效时间，例如 01:30',
+                );
+              } else {
+                Navigator.pop(sheet, parsed);
+              }
             }
-          }
 
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(sheet).bottom,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('播放跳转', style: Theme.of(sheet).textTheme.titleLarge),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          onChanged: (value) => input = value,
-                          onSubmitted: (_) => seek(),
-                          keyboardType: TextInputType.datetime,
-                          decoration: InputDecoration(
-                            labelText: d > Duration.zero
-                                ? '时间 · ${time(d)}'
-                                : '时间 · 获取时长后跳转',
-                            hintText: '分:秒 或 时:分:秒',
-                            errorText: error,
-                            isDense: true,
-                            border: const OutlineInputBorder(),
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(sheet).bottom,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('播放跳转', style: Theme.of(sheet).textTheme.titleLarge),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            onChanged: (value) => input = value,
+                            onSubmitted: (_) => seek(),
+                            keyboardType: TextInputType.datetime,
+                            decoration: InputDecoration(
+                              labelText: d > Duration.zero
+                                  ? '时间 · ${time(d)}'
+                                  : '时间 · 获取时长后跳转',
+                              hintText: '分:秒 或 时:分:秒',
+                              errorText: error,
+                              isDense: true,
+                              border: const OutlineInputBorder(),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      FilledButton(onPressed: seek, child: const Text('跳转')),
-                    ],
-                  ),
-                  if (marks.isNotEmpty) ...[
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        TextButton.icon(
-                          onPressed: previous == null
-                              ? null
-                              : () => Navigator.pop(sheet, previous.at),
-                          icon: const Icon(Icons.skip_previous),
-                          label: const Text('上一处'),
-                        ),
-                        TextButton.icon(
-                          onPressed: next == null
-                              ? null
-                              : () => Navigator.pop(sheet, next.at),
-                          icon: const Icon(Icons.skip_next),
-                          label: const Text('下一处'),
-                        ),
+                        const SizedBox(width: 10),
+                        FilledButton(onPressed: seek, child: const Text('跳转')),
                       ],
                     ),
-                    if (hasNames && hasUnnamed)
-                      SegmentedButton<bool>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: true, label: Text('命名片段')),
-                          ButtonSegment(value: false, label: Text('全部热点')),
+                    if (marks.isNotEmpty) ...[
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          TextButton.icon(
+                            onPressed: previous == null
+                                ? null
+                                : () => Navigator.pop(sheet, previous.at),
+                            icon: const Icon(Icons.skip_previous),
+                            label: const Text('上一处'),
+                          ),
+                          TextButton.icon(
+                            onPressed: next == null
+                                ? null
+                                : () => Navigator.pop(sheet, next.at),
+                            icon: const Icon(Icons.skip_next),
+                            label: const Text('下一处'),
+                          ),
                         ],
-                        selected: {namedOnly},
-                        onSelectionChanged: (value) =>
-                            redraw(() => namedOnly = value.first),
                       ),
-                    for (final m in visible)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(
-                          m.hot
-                              ? Icons.local_fire_department
-                              : Icons.bookmark_outline,
-                          color: m.hot ? Colors.deepOrange : null,
+                      if (hasNames && hasUnnamed)
+                        SegmentedButton<bool>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment(value: true, label: Text('命名片段')),
+                            ButtonSegment(value: false, label: Text('全部热点')),
+                          ],
+                          selected: {namedOnly},
+                          onSelectionChanged: (value) =>
+                              redraw(() => namedFilter = value.first),
                         ),
-                        title: Text(
-                          m.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                      for (final m in visible)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            m.hot
+                                ? Icons.local_fire_department
+                                : Icons.bookmark_outline,
+                            color: m.hot ? Colors.deepOrange : null,
+                          ),
+                          title: Text(
+                            m.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Text(time(m.at)),
+                          onTap: () => Navigator.pop(sheet, m.at),
                         ),
-                        trailing: Text(time(m.at)),
-                        onTap: () => Navigator.pop(sheet, m.at),
+                    ] else
+                      const Padding(
+                        padding: EdgeInsets.only(top: 14),
+                        child: Text('此视频未提供可用的热度或章节数据'),
                       ),
-                  ] else
-                    const Padding(
-                      padding: EdgeInsets.only(top: 14),
-                      child: Text('此视频未提供可用的热度或章节数据'),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
     if (mounted && video == v && at != null) await v.userSeek(at);
@@ -738,17 +797,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           child: fullRoute != null
               ? const SizedBox.shrink()
               : failed
-              ? Center(
-                  child: TextButton(
-                    onPressed: suggestSite
-                        ? widget.onSitePlayer
-                        : widget.onRetry ?? () => load(quality, Duration.zero),
-                    child: Text(
-                      failure,
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-                )
+              ? errorView(failure, useSite: suggestSite, expanded: false)
               : ready
               ? controls(video!, fullscreen, false)
               : const Center(child: CircularProgressIndicator()),
