@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil/media_session.dart';
+import 'package:veil_desktop/desktop.dart';
 import 'package:veil_desktop/web_session.dart';
 
 void main() {
@@ -120,4 +121,81 @@ void main() {
       await expectLater(get(session.local), throwsA(isA<IOException>()));
     },
   );
+
+  test('desktop playback does not require a catalog visit', () {
+    final platform = DesktopPlatform([]);
+    expect(platform.mediaSession(0), isTrue);
+    expect(platform.mediaSession(1), isTrue);
+    expect(platform.mediaSession(-1), isFalse);
+  });
+
+  for (final mode in [
+    'throw',
+    'timeout',
+    'empty',
+    'public',
+    'denied',
+    'persistent',
+  ]) {
+    test(
+      'media lookup $mode has bounded retries and preserves origin',
+      () async {
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = previous);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final source = Uri.parse('http://127.0.0.1:${server.port}/main.m3u8');
+        final sent = <String?>[];
+        server.listen((r) async {
+          final cookie = r.headers.value('cookie');
+          sent.add(cookie);
+          expect(r.headers.value('origin'), 'https://missav.ws');
+          if (mode == 'public' || (cookie == 'ok=1' && mode != 'denied')) {
+            r.response.write('#EXTM3U\n');
+          } else {
+            r.response.statusCode = 403;
+          }
+          await r.response.close();
+        });
+        var reads = 0;
+        final session = await MediaSession.open(
+          source,
+          allowed: (uri) => uri == source,
+          cookies: (uri) async {
+            reads++;
+            if (mode == 'empty') return null;
+            if (mode == 'timeout' && reads == 1)
+              await Future<void>.delayed(const Duration(milliseconds: 2200));
+            if (mode == 'persistent' || (reads == 1 && mode != 'denied'))
+              throw StateError('unavailable');
+            return 'ok=1';
+          },
+          headers: const {'Origin': 'https://missav.ws'},
+        );
+        addTearDown(session.close);
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final local = await client.getUrl(session.local);
+        local.headers.set('Origin', 'https://untrusted.invalid');
+        final blocked = await local.close();
+        expect(blocked.statusCode, 404);
+        await blocked.drain<void>();
+        expect(reads, 0);
+        final response = await (await client.getUrl(session.local)).close();
+        await response.drain<void>();
+        final recovered = mode == 'throw' || mode == 'timeout';
+        expect(response.statusCode, recovered || mode == 'public' ? 200 : 403);
+        expect(reads, recovered || mode == 'persistent' ? 2 : 1);
+        expect(
+          sent,
+          recovered ? [null, 'ok=1'] : [mode == 'denied' ? 'ok=1' : null],
+        );
+        expect(
+          session.anonymousDenial,
+          mode == 'empty' || mode == 'persistent',
+        );
+      },
+    );
+  }
 }

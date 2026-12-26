@@ -37,6 +37,9 @@ class MediaSession {
   final _paths = <Uri, String>{};
   final _random = Random.secure();
   bool _closed = false;
+  bool _credentialed = false;
+  bool _denied = false;
+  bool get anonymousDenial => _denied && !_credentialed;
   late final Uri local;
 
   static Future<MediaSession> open(
@@ -98,10 +101,38 @@ class MediaSession {
 
   Future<HttpClientResponse> _fetch(HttpRequest input, Uri url) async {
     String? cookie;
+    bool lookupFailed = false;
     try {
       cookie = await _cookies(url).timeout(const Duration(seconds: 2));
     } catch (_) {
-      // A missing or closing browser profile must not break public media.
+      lookupFailed = true;
+    }
+    final response = await _send(input, url, cookie);
+    // Only repeat a refused request if a failed lookup recovers and actually
+    // provides credentials. Public streams and genuine denials stay single-shot.
+    if (lookupFailed &&
+        !_closed &&
+        (response.statusCode == 401 || response.statusCode == 403)) {
+      try {
+        cookie = await _cookies(url).timeout(const Duration(seconds: 2));
+      } catch (_) {
+        return response;
+      }
+      if (cookie != null && cookie.isNotEmpty) {
+        await response.listen(null).cancel();
+        return _send(input, url, cookie);
+      }
+    }
+    return response;
+  }
+
+  Future<HttpClientResponse> _send(
+    HttpRequest input,
+    Uri url,
+    String? cookie,
+  ) async {
+    if (cookie != null && cookie.isNotEmpty) {
+      _credentialed = true;
     }
     if (_closed) throw const HttpException('Closed');
     final req = await _client.openUrl(input.method, url);
@@ -161,6 +192,9 @@ class MediaSession {
         }
         out.headers.set('Cache-Control', 'no-store');
         out.statusCode = response.statusCode;
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          _denied = true;
+        }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           await response.listen(null).cancel();
           return;

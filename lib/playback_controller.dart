@@ -10,6 +10,23 @@ import 'catalog.dart';
 import 'media_session.dart';
 import 'playback_seeks.dart';
 
+// A public MissAV playlist may work with the platform HTTP stack. Never
+// forward session or arbitrary caller headers to a decoder following redirects.
+bool anonymousCdnSource(DataSource source) {
+  final uri = Uri.parse(source.uri!);
+  final page = Uri.tryParse(source.httpHeaders['Referer'] ?? '');
+  return mediaDestination(1, uri) &&
+      siteOf(uri) == -1 &&
+      uri.path.toLowerCase().endsWith('.m3u8') &&
+      page != null &&
+      siteOf(page) == 1 &&
+      page.toString() == '${page.origin}/' &&
+      source.httpHeaders['Origin'] == page.origin &&
+      source.httpHeaders.keys.every(
+        const {'User-Agent', 'Referer', 'Origin'}.contains,
+      );
+}
+
 enum PlaybackPhase { creating, ready, failed, disposed }
 
 /// One native handle per controller. A controller is never reused after failure.
@@ -20,6 +37,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     Map<String, String> httpHeaders = const {},
     VideoFormat? formatHint,
     bool mixWithOthers = false,
+    bool direct = false,
   }) : this._(
          DataSource(
            sourceType: DataSourceType.network,
@@ -28,6 +46,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
            formatHint: formatHint,
          ),
          mixWithOthers,
+         direct,
        );
   PlaybackController.file(File file, {bool mixWithOthers = false})
     : this._(
@@ -36,13 +55,16 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
           uri: file.absolute.uri.toString(),
         ),
         mixWithOthers,
+        false,
       );
-  PlaybackController._(this._source, this._mix)
+  PlaybackController._(this._source, this._mix, this._direct)
     : super(const VideoPlayerValue(duration: Duration.zero));
 
   final DataSource _source;
   MediaSession? _session;
-  final bool _mix;
+  final bool _mix, _direct;
+  bool _anonymousDenial = false;
+  bool get canRetryDirect => _anonymousDenial && anonymousCdnSource(_source);
   String get dataSource => _source.uri!;
   final _backend = VideoPlayerPlatform.instance;
   static VideoPlayerPlatform? _installed;
@@ -140,7 +162,9 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     final site = siteOf(
       Uri.tryParse(_source.httpHeaders['Referer'] ?? '') ?? Uri(),
     );
-    if (!mediaDestination(site, uri) || !host.mediaSession(site))
+    if ((_direct && anonymousCdnSource(_source)) ||
+        !mediaDestination(site, uri) ||
+        !host.mediaSession(site))
       return _source;
     final session = await MediaSession.open(
       uri,
@@ -207,6 +231,8 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
 
   void _fail(Object error) {
     if (!_live && _phase != PlaybackPhase.creating) return;
+    _anonymousDenial =
+        _phase == PlaybackPhase.creating && _session?.anonymousDenial == true;
     _phase = PlaybackPhase.failed;
     _opening?.cancel();
     _requested = false;

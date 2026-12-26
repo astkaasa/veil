@@ -210,11 +210,6 @@ class WebSession {
         uri.host == 'challenges.cloudflare.com';
   }
 
-  bool hasSession(int site) =>
-      !_disposed &&
-      !_clearing &&
-      (_sites.contains(site) || _pending.contains(site));
-
   int _generation = 0;
   Future<String?> mediaCookies(Uri uri) async {
     if (_disposed ||

@@ -358,6 +358,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     bool autoPlay = true,
     String? fallback,
     bool initial = false,
+    bool direct = false,
+    bool recoveringSeek = false,
   }) async {
     wantPlay = autoPlay;
     if (ready) remember();
@@ -375,6 +377,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     quality = choice;
     final v = PlaybackController(
       Uri.parse(widget.page.sources[choice]!),
+      direct: direct,
       httpHeaders: {
         ...mediaHeaders(widget.page.url, widget.page.sources[choice]!),
         if (widget.page.agent != null) 'User-Agent': widget.page.agent!,
@@ -394,9 +397,26 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         mounted && video == v && widget.active && !appLocked && host.foreground;
     v.beforePlay = () => _applyResume(v);
     v.onConfirmed = (manual, actual) {
+      recoveringSeek = false;
       _resume = null;
       if (manual && actual.inSeconds < 3) remember();
       if (!manual && initial && v.active!()) hintResume(actual);
+    };
+    v.seeks.onBlocked = () {
+      if (!v.active!()) return;
+      if (recoveringSeek) {
+        v.onSeekFailure?.call(v.target);
+        return;
+      }
+      unawaited(
+        load(
+          quality,
+          Duration.zero,
+          autoPlay: v.playing,
+          recoveringSeek: true,
+          direct: direct,
+        ),
+      );
     };
     v.onSeekFailure = (target) {
       if (!v.active!()) return;
@@ -410,7 +430,14 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
             onPressed: () {
               if (!v.active!()) return;
               if (v.seeks.recovering) {
-                unawaited(load(quality, resumePosition, autoPlay: v.playing));
+                unawaited(
+                  load(
+                    quality,
+                    Duration.zero,
+                    autoPlay: v.playing,
+                    direct: direct,
+                  ),
+                );
               } else {
                 unawaited(v.userSeek(target));
               }
@@ -444,6 +471,17 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     } catch (error) {
       if (!mounted || video != v) return;
       screen(false);
+      if (!direct && v.canRetryDirect && v.active!()) {
+        return load(
+          choice,
+          position,
+          autoPlay: wantPlay,
+          initial: initial,
+          fallback: fallback,
+          direct: true,
+          recoveringSeek: recoveringSeek,
+        );
+      }
       if (fallback != null &&
           widget.active &&
           widget.page.sources[fallback] != widget.page.sources[choice]) {

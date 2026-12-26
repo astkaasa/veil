@@ -30,7 +30,21 @@ class PlaybackSeeks {
   _SeekRequest? _next;
   _Landing? _landing;
   Completer<void>? _batch;
-  Timer? _check;
+  Timer? _check, _watchdog;
+  void Function()? onBlocked;
+
+  void _replaceIfBlocked() {
+    if (_closed ||
+        !recovering ||
+        _watchdog?.isActive != false ||
+        (_next == null && _late == null) ||
+        !canSend())
+      return;
+    _watchdog = null;
+    onBlocked?.call();
+  }
+
+  _Landing? _late;
   _Deadline? _deadline;
   bool _closed = false;
   int _generation = 0;
@@ -51,7 +65,7 @@ class PlaybackSeeks {
   bool get pending => _next != null;
   Duration get target => _next != null && _next!.fraction == null
       ? _next!.offset
-      : _landing?.target ?? position();
+      : _landing?.target ?? _late?.target ?? position();
 
   Future<void> step(Duration delta) {
     final base = _next;
@@ -81,7 +95,7 @@ class PlaybackSeeks {
     _generation++;
     _next = request;
     if (recovering) failed(request.offset);
-    if (!_known || recovering) _deadline ??= _Deadline(this);
+    if (!_known && !recovering) _deadline ??= _Deadline(this);
     changed();
     return flush();
   }
@@ -89,7 +103,7 @@ class PlaybackSeeks {
   // Preserve an outstanding gesture and its original deadline when switching
   // quality. In-flight callbacks on the old player cannot update the new one.
   void inherit(PlaybackSeeks old) {
-    final last = old._landing;
+    final last = old._landing ?? old._late;
     _next =
         old._next ??
         (last == null
@@ -114,7 +128,12 @@ class PlaybackSeeks {
 
   /// All overlapping callers finish together, after the latest dispatch.
   Future<void> flush() {
-    if (_closed || recovering || !canSend()) return Future.value();
+    if (recovering) {
+      // A timeout in the background must wait for the next foreground prepare.
+      _replaceIfBlocked();
+      return Future.value();
+    }
+    if (_closed || !canSend()) return Future.value();
     if (_known) {
       _clearDeadline();
       if (unavailable) {
@@ -122,6 +141,7 @@ class PlaybackSeeks {
         changed();
       }
     }
+    if (!_known && _next != null) _deadline ??= _Deadline(this);
     if (_batch != null) return _batch!.future;
     if (_next == null || (!_known && _next!.fraction != null))
       return Future.value();
@@ -156,12 +176,12 @@ class PlaybackSeeks {
           final lateLanding = _next == request
               ? _Landing(origin, to, request.manual)
               : null;
-          if (lateLanding != null) {
-            _next = null;
-            _clearDeadline();
-          } else {
-            _deadline ??= _Deadline(this);
-          }
+          if (lateLanding != null) _next = null;
+          _late = lateLanding;
+          _clearDeadline();
+          // A blocked writer is independent of the unknown-timeline deadline.
+          // Only its owner can replace it, never issue a concurrent native seek.
+          _watchdog = Timer(const Duration(seconds: 8), _replaceIfBlocked);
           failed(to);
           unawaited(_recover(command, lateLanding));
           break;
@@ -213,7 +233,11 @@ class PlaybackSeeks {
       // The user has already been notified of the slow seek.
     }
     if (_closed) return;
+    _watchdog?.cancel();
+    _watchdog = null;
+    _late = null;
     _recovering = false;
+    if (!_known && _next != null) _deadline ??= _Deadline(this);
     revision++;
     if (accepted &&
         generation == _generation &&
@@ -245,6 +269,9 @@ class PlaybackSeeks {
   }
 
   void cancel() {
+    _watchdog?.cancel();
+    _watchdog = null;
+    _late = null;
     _generation++;
     revision++;
     _next = null;

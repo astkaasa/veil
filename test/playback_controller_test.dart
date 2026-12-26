@@ -24,6 +24,27 @@ class _Delayed extends FakeMedia {
 }
 
 void main() {
+  test('direct fallback only accepts public MissAV CDN HLS headers', () {
+    bool eligible(String url, [Map<String, String> extra = const {}]) =>
+        anonymousCdnSource(
+          DataSource(
+            sourceType: DataSourceType.network,
+            uri: url,
+            httpHeaders: {
+              'Origin': 'https://missav.ws',
+              'Referer': 'https://missav.ws/',
+              ...extra,
+            },
+          ),
+        );
+    const cdn = 'https://video.surrit.com/main.m3u8?token=abc';
+    expect(eligible(cdn), isTrue);
+    expect(eligible(cdn, {'Cookie': 'private'}), isFalse);
+    expect(eligible(cdn, {'Referer': 'https://missav.ws/private'}), isFalse);
+    expect(eligible('https://missav.ws/main.m3u8'), isFalse);
+    expect(eligible('https://surrit.com.invalid/main.m3u8'), isFalse);
+    expect(eligible('https://i.phncdn.com/main.m3u8'), isFalse);
+  });
   const target = Duration(seconds: 35);
   late PlaybackController controller;
   late _Delayed native;
@@ -143,6 +164,8 @@ void main() {
     expect(native.disposed, 0);
     await controller.userSeek(const Duration(seconds: 50));
     await controller.userSeek(const Duration(seconds: 60));
+    await t.pump(const Duration(seconds: 30));
+    expect(controller.seeks.pending, isTrue);
     expect(native.positions, [target]);
     gate.complete();
     await t.pump(const Duration(milliseconds: 500));

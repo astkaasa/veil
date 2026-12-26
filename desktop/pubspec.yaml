@@ -1,7 +1,7 @@
 name: veil_desktop
 description: Native Linux, Windows and macOS shell for Veil
 publish_to: none
-version: 3.1.8+22
+version: 3.1.8+23
 environment:
   sdk: ^3.8.0
 dependencies:

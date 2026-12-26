@@ -395,6 +395,52 @@ void main() {
     },
   );
 
+  testWidgets('blocked seek waits for foreground before replacing player', (
+    t,
+  ) async {
+    final o = _Order()..duration = known;
+    VideoPlayerPlatform.instance = media = o;
+    final movie = await open(t);
+    final old = movie.video!;
+    unawaited(old.userSeek(const Duration(seconds: 35)));
+    await t.pump(const Duration(milliseconds: 3100));
+    hostTest.focused = false;
+    movie.pause();
+    await t.pump(const Duration(seconds: 10));
+    expect(o.count, 1);
+    hostTest.focused = true;
+    await old.prepare();
+    await t.pump();
+    expect(o.count, 2);
+    expect(o.positions.map((p) => p.inSeconds), [35, 35]);
+    expect(movie.video!.playing, isFalse);
+    o.gate.complete();
+    await close(t);
+  });
+  testWidgets(
+    'blocked paused seek migrates latest target to one fresh handle',
+    (t) async {
+      final o = _Order()..duration = known;
+      VideoPlayerPlatform.instance = media = o;
+      final movie = await open(t);
+      final old = movie.video!;
+      await old.pause();
+      unawaited(old.userSeek(const Duration(seconds: 35)));
+      await t.pump(const Duration(milliseconds: 3100));
+      await old.userSeek(const Duration(seconds: 60));
+      await t.pump(const Duration(seconds: 9));
+      await t.pump();
+      expect(o.count, 2);
+      expect(o.disposed, 1);
+      expect(o.positions.map((p) => p.inSeconds), [35, 60]);
+      expect(movie.video!.playing, isFalse);
+      expect(movie.video!.current.inSeconds, 60);
+      o.gate.complete();
+      await t.pump();
+      expect(movie.video!.current.inSeconds, 60);
+      await close(t);
+    },
+  );
   testWidgets('paused decoder confirms a stationary keyframe over 6s away', (
     t,
   ) async {
@@ -582,7 +628,7 @@ void main() {
     final slow = v.userSeek(const Duration(seconds: 20));
     await t.pump();
     unawaited(v.userSeek(const Duration(seconds: 70)));
-    await t.pump(const Duration(seconds: 22));
+    await t.pump(const Duration(seconds: 10));
     expect(v.phase, PlaybackPhase.ready);
     expect(v.seeks.recovering, isTrue);
     expect(v.confirming, isFalse);
@@ -592,10 +638,11 @@ void main() {
     await slow;
     await t.pump();
     expect(v.seeks.recovering, isFalse);
-    expect(v.current.inSeconds, 20);
+    await t.pump(const Duration(milliseconds: 500));
+    expect(v.current.inSeconds, 70);
     await close(t);
-    expect(media.positions, [const Duration(seconds: 20)]);
-    expect(hist['clock'], 20000);
+    expect(media.positions.map((p) => p.inSeconds), [20, 70]);
+    expect(hist['clock'], 70000);
   });
   testWidgets('paused decoder acknowledges but stays at origin', (t) async {
     media.duration = known;

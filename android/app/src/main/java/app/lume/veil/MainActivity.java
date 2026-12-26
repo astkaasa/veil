@@ -211,7 +211,7 @@ public class MainActivity extends FlutterActivity {
             case "mediaCookies":
                 if(clearing || !Sites.media(url)){result.success(null);return;}
                 try {result.success(CookieManager.getInstance().getCookie(url));}
-                catch(RuntimeException unavailable){result.success(null);}
+                catch(RuntimeException unavailable){result.error("cookie_lookup", "Cookie store unavailable", null);}
                 return;
             case "clearSites":clearSites(result);return;
             case "prefs":case "watched":case "queries":save(prefs.edit().putString(call.method,url));break;

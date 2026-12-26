@@ -232,7 +232,7 @@ class DesktopPlatform extends VeilPlatform with WindowListener {
   @override
   Future<String?> cookies(String url) async => null;
   @override
-  bool mediaSession(int site) => web.hasSession(site);
+  bool mediaSession(int site) => site == 0 || site == 1;
   @override
   Future<String?> mediaCookies(Uri url) => web.mediaCookies(url);
   @override

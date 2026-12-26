@@ -93,8 +93,13 @@ static void page_ready(GObject* source, GAsyncResult* result, gpointer data) {
 
 static void media_cookies(GObject* source, GAsyncResult* result, gpointer data) {
   g_autoptr(FlMethodCall) call = FL_METHOD_CALL(data);
+  g_autoptr(GError) error = nullptr;
   GList* cookies = webkit_cookie_manager_get_cookies_finish(
-      WEBKIT_COOKIE_MANAGER(source), result, nullptr);
+      WEBKIT_COOKIE_MANAGER(source), result, &error);
+  if (error) {
+    fl_method_call_respond_error(call, "cookie_lookup", "Cookie store unavailable", nullptr, nullptr);
+    return;
+  }
   g_autoptr(GString) header = g_string_new(nullptr);
   for (auto* item = cookies; item; item = item->next) {
     auto* cookie = static_cast<SoupCookie*>(item->data);
