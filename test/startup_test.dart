@@ -12,6 +12,8 @@ import 'package:veil/session.dart' show history;
 import 'player_test.dart' show FakeMedia, LateDurationHost;
 
 class _Mobile extends LateDurationHost {
+  @override
+  Future<bool> seekWithoutLength(int playerId, Duration to) async => false;
   bool desktopMode = false;
   @override
   bool get desktop => desktopMode;
@@ -238,6 +240,66 @@ void main() {
         await t.pumpWidget(const SizedBox());
       },
     );
+  }
+
+  // At 6s the cached source fails. The original 8s gesture deadline can
+  // expire on either the retired player or its replacement.
+  for (final refreshAt in [7, 9]) {
+    for (final lateDuration in [false, true]) {
+      for (final fraction in [false, true]) {
+        testWidgets(
+          'refresh at ${refreshAt}s, lateDuration=$lateDuration, fraction=$fraction',
+          (t) async {
+            startupMemory.remember(startupMemory.epoch, address, expired, null);
+            media.duration = Duration.zero;
+            final key = videoKey(address);
+            history[key] = 45000;
+            final reader = await open(t);
+            final movie = reader.movie.currentState!;
+            final old = movie.video!;
+            if (fraction) {
+              old.deferFraction(.5);
+            } else {
+              await old.userSeek(const Duration(seconds: 60));
+            }
+            expect(old.seeks.pending, isTrue);
+            await t.pump(const Duration(seconds: 6));
+            mobile.gate = Completer<void>();
+            deny();
+            await t.pump();
+            expect(mobile.probes, 1);
+            await t.pump(Duration(seconds: refreshAt - 6));
+            const duration = Duration(seconds: 120);
+            if (!lateDuration) media.duration = duration;
+            mobile.gate!.complete();
+            await t.pump();
+            await t.pump();
+            expect(movie.video, isNot(same(old)));
+            expect(media.requests.length, 2);
+            if (lateDuration) {
+              await t.pump(const Duration(seconds: 3));
+              expect(media.positions, isEmpty);
+              expect(movie.video!.seeks.pending, isFalse);
+              mobile.updates.add(duration);
+              await t.pump();
+            }
+            final target = Duration(
+              seconds: refreshAt < 8 && !lateDuration ? 60 : 45,
+            );
+            expect(media.positions, [target]);
+            expect(history[key], 45000);
+            media.position = target;
+            await t.pump(const Duration(milliseconds: 400));
+            mobile.updates.add(duration + const Duration(seconds: 1));
+            await t.pump();
+            await movie.video!.prepare();
+            expect(media.positions, [target]);
+            await t.pumpWidget(const SizedBox());
+            expect(history[key], target.inMilliseconds);
+          },
+        );
+      }
+    }
   }
 
   testWidgets('switching sources keeps the unconfirmed manual target', (

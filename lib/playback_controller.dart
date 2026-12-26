@@ -343,7 +343,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
   Future<void> prepare() async {
     if (!_live) return;
     await seeks.flush();
-    if (_live && !confirming && !seeks.pending && !value.isCompleted)
+    if (_live && seeks.canResume && !value.isCompleted)
       await beforePlay?.call();
   }
 

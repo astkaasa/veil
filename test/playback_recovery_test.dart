@@ -197,6 +197,57 @@ void main() {
     await close(t);
   });
 
+  for (final state in [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+  ]) {
+    testWidgets('PiP exit without stop is bounded in ${state.name}', (t) async {
+      final m = await open(t);
+      addTearDown(() {
+        inPip.stopped();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      });
+      inPip.value = true;
+      t.binding.handleAppLifecycleStateChanged(state);
+      await t.pump(const Duration(seconds: 2));
+      expect(m.video!.playing, isTrue);
+      inPip.value = false;
+      await t.pump(const Duration(milliseconds: 900));
+      expect(m.video!.playing, isTrue);
+      inPip.value = false; // Duplicate mode callback cannot restart the timer.
+      await t.pump(const Duration(milliseconds: 100));
+      expect(inPip.value, isFalse);
+      expect(m.video!.playing, isFalse);
+      expect(m.keepingAwake, isFalse);
+      inPip.stopped();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      expect(m.video!.playing, isFalse);
+      await close(t);
+    });
+  }
+
+  testWidgets('PiP reentry cancels the pending exit', (t) async {
+    final m = await open(t);
+    inPip.value = true;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    inPip.value = false;
+    await t.pump(const Duration(milliseconds: 700));
+    inPip.value = true;
+    await t.pump(const Duration(seconds: 2));
+    expect(inPip.value, isTrue);
+    expect(m.video!.playing, isTrue);
+    inPip.value = false;
+    await t.pump(const Duration(milliseconds: 900));
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump(const Duration(seconds: 2));
+    expect(inPip.value, isFalse);
+    expect(m.video!.playing, isTrue);
+    expect(media.plays, [1]);
+    await close(t);
+  });
+
   for (final exitFirst in [true, false]) {
     testWidgets('return from PiP keeps playback intent, exitFirst=$exitFirst', (
       t,
@@ -575,6 +626,33 @@ void main() {
   });
 
   testWidgets(
+    'late duration after a quality change waits for unlock and resumes once',
+    (t) async {
+      hist['clock'] = 45000;
+      page.sources['480p'] = 'https://example.org/b.m3u8';
+      final m = await open(t);
+      m.video!.deferFraction(.5);
+      await t.pump(const Duration(seconds: 6));
+      await m.switchQuality('480p');
+      expect(m.quality, '480p');
+      m.pause();
+      appLocked = true;
+      await t.pump(const Duration(seconds: 3));
+      hostTest.updates.add(known);
+      await t.pump();
+      expect(media.positions, isEmpty);
+      appLocked = false;
+      await t.pump();
+      expect(media.positions, [const Duration(seconds: 45)]);
+      expect(m.video!.playing, isFalse);
+      await move(t, 45);
+      await m.video!.prepare();
+      expect(media.positions.length, 1);
+      await close(t);
+    },
+  );
+
+  testWidgets(
     'expired jump across a quality change does not acquire another 8 seconds',
     (t) async {
       page.sources['480p'] = 'https://example.org/b.m3u8';
@@ -853,6 +931,10 @@ void main() {
       await m.video!.pause();
       await m.video!.userSeek(const Duration(seconds: 25));
       await t.pump(const Duration(seconds: 4));
+      hostTest.updates.add(known);
+      await t.pump();
+      await m.video!.play();
+      expect(media.positions, isEmpty);
       await close(t);
       expect(hist['clock'], 45000);
     },

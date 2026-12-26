@@ -282,7 +282,6 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   (int, int, bool)? lastSaved;
   // Protected until a decoder sample confirms a seek or playback catches up.
   Duration? _resume;
-  bool _attempted = false;
   Duration get resumePosition =>
       _resume ?? video?.seeks.checkpoint ?? Duration.zero;
   Timer? save;
@@ -357,12 +356,10 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   Future<void> _applyResume(PlaybackController v) async {
     final target = _resume;
     if (target == null ||
-        _attempted ||
         v.active?.call() != true ||
         target >= v.value.duration ||
         v.current >= target)
       return;
-    _attempted = true;
     await v.seekTo(target);
   }
 
@@ -406,9 +403,6 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           : null,
     );
     if (old != null) v.seeks.inherit(old.seeks);
-    // The checkpoint protects history. The inherited gesture alone owns
-    // positioning, so never dispatch a second seek to the old checkpoint.
-    _attempted = v.seeks.pending;
     video = v;
     v.active = () =>
         mounted && video == v && widget.active && !appLocked && host.foreground;
@@ -558,12 +552,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   }
 
   void _pipChanged() {
-    final state = WidgetsBinding.instance.lifecycleState;
-    if (!inPip.value &&
-        (state == AppLifecycleState.hidden ||
-            state == AppLifecycleState.paused)) {
-      pause();
-    }
+    if (inPip.exitedInBackground) pause();
   }
 
   @override

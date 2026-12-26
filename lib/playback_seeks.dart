@@ -70,6 +70,11 @@ class PlaybackSeeks {
     return _next == null ? SeekPhase.idle : SeekPhase.waiting;
   }
 
+  // A waiting gesture temporarily defers history. Only a command sent to a
+  // known timeline or accepted by a durationless player consumes this handle's
+  // resume opportunity. An inherited gesture can still expire before either.
+  bool _resumeConsumed = false;
+  bool get canResume => !_closed && !_resumeConsumed && phase == SeekPhase.idle;
   bool get pending => _next != null;
   Duration get target => _next != null && _next!.fraction == null
       ? _next!.offset
@@ -188,6 +193,7 @@ class PlaybackSeeks {
             : raw;
         final origin = position();
         revision++;
+        if (known) _resumeConsumed = true;
         bool accepted;
         final command = Future.sync(() => send(to, known));
         try {
@@ -235,6 +241,7 @@ class PlaybackSeeks {
   }
 
   void _confirm(_Landing landing) {
+    _resumeConsumed = true;
     _landing = landing;
     _check = Timer(const Duration(seconds: 3), () async {
       // Sample even when paused. An imprecise final position still

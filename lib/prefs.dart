@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -15,17 +16,27 @@ final inPip = PipVisibility();
 
 class PipVisibility extends ValueNotifier<bool> with WidgetsBindingObserver {
   PipVisibility() : super(false);
-  bool _exiting = false;
+  Timer? _exitLimit;
+
+  // Both consumers make the same decision after an exit. A missing onStop
+  // can leave Flutter inactive (onPause), hidden or paused indefinitely.
+  bool get exitedInBackground =>
+      !value &&
+      WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
 
   @override
   set value(bool visible) {
     final state = WidgetsBinding.instance.lifecycleState;
     if (!visible &&
         value &&
-        (state == AppLifecycleState.hidden ||
+        (state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.hidden ||
             state == AppLifecycleState.paused)) {
-      if (!_exiting) WidgetsBinding.instance.addObserver(this);
-      _exiting = true;
+      // Only a mode exit starts the grace period. Repeated callbacks must
+      // not prolong it, and an actual PiP session has no time limit.
+      if (_exitLimit != null) return;
+      WidgetsBinding.instance.addObserver(this);
+      _exitLimit = Timer(const Duration(seconds: 1), stopped);
       return;
     }
     _settle(visible);
@@ -43,8 +54,11 @@ class PipVisibility extends ValueNotifier<bool> with WidgetsBindingObserver {
   }
 
   void _settle(bool visible) {
-    if (_exiting) WidgetsBinding.instance.removeObserver(this);
-    _exiting = false;
+    if (_exitLimit != null) {
+      _exitLimit!.cancel();
+      _exitLimit = null;
+      WidgetsBinding.instance.removeObserver(this);
+    }
     super.value = visible;
   }
 }

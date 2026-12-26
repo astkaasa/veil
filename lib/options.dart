@@ -25,8 +25,11 @@ class _Gate extends State<PrivacyGate> with WidgetsBindingObserver {
     if (inPip.value) {
       setState(() => hidden = false);
     } else {
-      final state = WidgetsBinding.instance.lifecycleState;
-      if (state != null) didChangeAppLifecycleState(state);
+      didChangeAppLifecycleState(
+        inPip.exitedInBackground
+            ? AppLifecycleState.paused
+            : AppLifecycleState.resumed,
+      );
     }
   }
 
