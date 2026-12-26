@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_desktop/web_session.dart';
 
 class FakeBrowser extends Fake implements Webview {
+  @override
+  Future<List<Never>> getAllCookies() async => <Never>[];
   FakeBrowser(this.config, this.response);
   final CreateConfiguration config;
   final Map<String, dynamic> Function() response;
@@ -59,6 +61,30 @@ void main() {
   });
   tearDown(() => session.dispose());
 
+  test(
+    'fresh Windows media does not start WebView2 without a profile',
+    () async {
+      expect(
+        await session.mediaCookies(
+          Uri.parse('https://video.surrit.com/main.m3u8'),
+        ),
+        isNull,
+      );
+      expect(views, isEmpty);
+    },
+  );
+  test('existing Windows profile is reused without any visit flags', () async {
+    final tmp = await Directory.systemTemp.createTemp('veil-profile-');
+    addTearDown(() => tmp.delete(recursive: true));
+    final dir = Directory('${tmp.path}/app');
+    await dir.create();
+    await Directory('${dir.path}\\WebView2').create();
+    final saved = WebSession(dir, windows: true, create: session.create);
+    addTearDown(saved.dispose);
+    final media = Uri.parse('https://video.surrit.com/main.m3u8');
+    await Future.wait([saved.mediaCookies(media), saved.mediaCookies(media)]);
+    expect(views.single.config.openHidden, isTrue);
+  });
   test('challenge markup prompts manual verification, not an empty list', () {
     final page = decodePage((
       url,

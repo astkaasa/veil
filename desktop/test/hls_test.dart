@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:veil/playback_controller.dart';
 import 'package:veil/media_session.dart';
+import 'package:veil/platform.dart';
 import 'package:veil_desktop/video.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -109,6 +110,68 @@ Future<File?> localPlaylist() async {
     return null;
   }
   return playlist;
+}
+
+// Substitute only the fixture addresses. Both opens still use real libmpv.
+class _LocalCdn extends DesktopVideo {
+  _LocalCdn(this.uri) : super.headless();
+  final Uri uri;
+  @override
+  Future<int> create(DataSource source) {
+    if (source.uri == _playlist.toString()) {
+      return super.create(
+        DataSource(
+          sourceType: DataSourceType.network,
+          uri: uri.toString(),
+          httpHeaders: source.httpHeaders,
+          formatHint: source.formatHint,
+        ),
+      );
+    }
+    expect(Uri.parse(source.uri!).host, '127.0.0.1');
+    return super.create(source);
+  }
+}
+
+final _playlist = Uri.parse('https://video.surrit.com/media/main.m3u8');
+
+class _PublicHost extends AndroidPlatform {
+  @override
+  bool mediaSession(int site) => true;
+  @override
+  Future<String?> mediaCookies(Uri uri) async => null;
+}
+
+class _FixtureOverrides extends HttpOverrides {
+  _FixtureOverrides(this.denied);
+  final Uri denied;
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      _FixtureClient(super.createHttpClient(context), denied);
+}
+
+class _FixtureClient extends Fake implements HttpClient {
+  _FixtureClient(this.client, this.denied);
+  final HttpClient client;
+  final Uri denied;
+  @override
+  set autoUncompress(bool b) => client.autoUncompress = b;
+  @override
+  set connectionTimeout(Duration? t) => client.connectionTimeout = t;
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri uri) {
+    expect(uri, _playlist);
+    return client.openUrl(method, denied);
+  }
+
+  @override
+  Future<HttpClientRequest> headUrl(Uri uri) {
+    expect(uri.host, '127.0.0.1');
+    return client.headUrl(uri);
+  }
+
+  @override
+  void close({bool force = false}) => client.close(force: force);
 }
 
 void main() {
@@ -283,6 +346,74 @@ void main() {
     },
   );
 
+  test('anonymous 403 falls back to real native HLS playback', () async {
+    final sample = await localPlaylist();
+    if (sample == null) return;
+    final previous = HttpOverrides.current;
+    final old = host;
+    addTearDown(() {
+      HttpOverrides.global = previous;
+      host = old;
+    });
+    HttpOverrides.global = null;
+    host = _PublicHost();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final entry = Uri.parse('http://127.0.0.1:${server.port}/main.m3u8');
+    final media = <String, File>{};
+    final list = (await sample.readAsLines())
+        .map((line) {
+          if (line.isEmpty || line.startsWith('#')) return line;
+          final path = '/part${media.length}.ts';
+          media[path] = File.fromUri(sample.uri.resolve(line));
+          return path;
+        })
+        .join('\n');
+    final requests = <String>[];
+    server.listen((r) async {
+      final path = r.uri.path;
+      requests.add(path);
+      expect(r.headers.value('cookie'), isNull);
+      if (path == '/blocked.m3u8') {
+        r.response.statusCode = 403;
+      } else if (path == '/main.m3u8') {
+        r.response.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
+        r.response.write('$list\n');
+      } else if (media.containsKey(path)) {
+        r.response.headers.set('Content-Type', 'video/mp2t');
+        await r.response.addStream(media[path]!.openRead());
+      } else {
+        r.response.statusCode = 404;
+      }
+      await r.response.close();
+    });
+    _LocalCdn(entry).register();
+    PlaybackController open(bool direct) => PlaybackController(
+      _playlist,
+      direct: direct,
+      httpHeaders: const {
+        'Origin': 'https://missav.ws',
+        'Referer': 'https://missav.ws/',
+      },
+    );
+    final first = open(false);
+    addTearDown(first.dispose);
+    await HttpOverrides.runWithHttpOverrides(
+      () => expectLater(first.initialize(), throwsA(isA<PlatformException>())),
+      _FixtureOverrides(entry.resolve('/blocked.m3u8')),
+    );
+    expect(first.canRetryDirect, isTrue);
+    final retry = open(true);
+    addTearDown(retry.dispose);
+    await retry.initialize();
+    await retry.play();
+    for (int i = 0; i < 60 && retry.current.inMilliseconds < 500; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(retry.current.inMilliseconds, greaterThanOrEqualTo(500));
+    expect(requests, containsAll(['/blocked.m3u8', '/main.m3u8', '/part0.ts']));
+    expect(retry.canRetryDirect, isFalse);
+  });
   for (final status in [401, 403, 404, 302]) {
     test('playlist open failure with HTTP $status', () async {
       if (!startMpv()) return;

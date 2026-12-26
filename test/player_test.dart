@@ -236,7 +236,7 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await t.pump(const Duration(milliseconds: 210));
-    expect(find.text('获取时长后跳转'), findsOneWidget);
+    expect(find.text('正在等待定位'), findsOneWidget);
     expect(media.positions, isEmpty);
     await t.pump(const Duration(milliseconds: 210));
     expect(media.positions, [const Duration(seconds: 80)]);

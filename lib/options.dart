@@ -21,7 +21,13 @@ class _Gate extends State<PrivacyGate> with WidgetsBindingObserver {
   bool hidden = false, locked = prefs['lock'] == true;
   late bool started;
   void pipChange() {
-    if (inPip.value && mounted) setState(() => hidden = false);
+    if (!mounted) return;
+    if (inPip.value) {
+      setState(() => hidden = false);
+    } else {
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state != null) didChangeAppLifecycleState(state);
+    }
   }
 
   @override
@@ -43,7 +49,7 @@ class _Gate extends State<PrivacyGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    if (inPip.value && s != AppLifecycleState.paused) return;
+    if (inPip.value && s != AppLifecycleState.detached) return;
     if (!shieldEnabled && !hidden) return;
     setState(() {
       hidden = s != AppLifecycleState.resumed;

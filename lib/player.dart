@@ -134,7 +134,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       screen(true);
       _stallLimit = Timer(const Duration(seconds: 30), () => screen(false));
     }
-    if (v.value.isCompleted || (_resume != null && v.current >= _resume!)) {
+    if (v.value.isCompleted ||
+        (_resume != null && !v.seeks.recovering && v.current >= _resume!)) {
       _resume = null;
     }
     if (v.value.hasError || v.value.isCompleted) remember();
@@ -271,7 +272,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   // Protected until a decoder sample confirms a seek or playback catches up.
   Duration? _resume;
   bool _attempted = false;
-  Duration get resumePosition => _resume ?? video?.current ?? Duration.zero;
+  Duration get resumePosition =>
+      _resume ?? video?.seeks.checkpoint ?? Duration.zero;
   Timer? save;
   late final key = videoKey(widget.page.url);
   @override
@@ -279,6 +281,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     lockState.addListener(_retryResume);
+    inPip.addListener(_pipChanged);
     privateSession = privateMode;
     final choices = widget.page.sources;
     final preferred = preferredChoice(choices.keys, qualityPrefs[site]);
@@ -305,17 +308,17 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         _resume != null)
       return;
     final previous = widget.history[key];
-    final pos = value.position.inMilliseconds;
+    final pos = resumePosition.inMilliseconds;
     if (pos < 3000 && previous == null) return;
     final snapshot = (pos, value.duration.inMilliseconds, value.isCompleted);
     if (lastSaved == snapshot) return;
     lastSaved = snapshot;
-    if (value.position.inSeconds >= 3) {
+    if (pos >= 3000) {
       watched.remove(key);
       watched[key] = {
         'url': widget.page.url,
         'title': widget.page.title.isEmpty ? '视频' : widget.page.title,
-        'pos': value.position.inMilliseconds,
+        'pos': pos,
         'duration': value.duration.inMilliseconds,
         'completed': value.isCompleted,
         'date': DateTime.now().millisecondsSinceEpoch,
@@ -325,8 +328,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     }
     final history = widget.history;
     history.remove(key);
-    if (!value.isCompleted && value.position.inSeconds >= 3) {
-      history[key] = value.position.inMilliseconds;
+    if (!value.isCompleted && pos >= 3000) {
+      history[key] = pos;
     }
     if (history.length > 100) history.remove(history.keys.first);
     host.save('history', jsonEncode(history));
@@ -359,12 +362,10 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     String? fallback,
     bool initial = false,
     bool direct = false,
-    bool recoveringSeek = false,
   }) async {
     wantPlay = autoPlay;
     if (ready) remember();
     _resume = position > Duration.zero ? position : null;
-    _attempted = false;
     _stallLimit?.cancel();
     _stallLimit = null;
     resumeTimer?.cancel();
@@ -392,56 +393,41 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           : null,
     );
     if (old != null) v.seeks.inherit(old.seeks);
+    // The checkpoint protects history. The inherited gesture alone owns
+    // positioning, so never dispatch a second seek to the old checkpoint.
+    _attempted = v.seeks.pending;
     video = v;
     v.active = () =>
         mounted && video == v && widget.active && !appLocked && host.foreground;
     v.beforePlay = () => _applyResume(v);
     v.onConfirmed = (manual, actual) {
-      recoveringSeek = false;
       _resume = null;
       if (manual && actual.inSeconds < 3) remember();
       if (!manual && initial && v.active!()) hintResume(actual);
     };
-    v.seeks.onBlocked = () {
-      if (!v.active!()) return;
-      if (recoveringSeek) {
-        v.onSeekFailure?.call(v.target);
-        return;
-      }
+    void replaceBlocked() {
+      if (!v.active!() || !v.seeks.recovering) return;
       unawaited(
-        load(
-          quality,
-          Duration.zero,
-          autoPlay: v.playing,
-          recoveringSeek: true,
-          direct: direct,
-        ),
+        load(quality, resumePosition, autoPlay: v.playing, direct: direct),
       );
-    };
+    }
+
+    v.seeks.onBlocked = replaceBlocked;
     v.onSeekFailure = (target) {
       if (!v.active!()) return;
+      final blocked = v.seeks.recovering;
       final notices = ScaffoldMessenger.maybeOf(context);
       notices?.removeCurrentSnackBar();
       notices?.showSnackBar(
         SnackBar(
-          content: Text(v.seeks.recovering ? '定位响应较慢，已保留播放进度' : '跳转失败，已保留播放进度'),
+          content: Text(blocked ? '定位响应较慢，已保留播放进度' : '跳转失败，已保留播放进度'),
           action: SnackBarAction(
-            label: v.seeks.recovering ? '重新加载' : '重试',
-            onPressed: () {
-              if (!v.active!()) return;
-              if (v.seeks.recovering) {
-                unawaited(
-                  load(
-                    quality,
-                    Duration.zero,
-                    autoPlay: v.playing,
-                    direct: direct,
-                  ),
-                );
-              } else {
-                unawaited(v.userSeek(target));
-              }
-            },
+            label: blocked ? '重新加载' : '重试',
+            onPressed: blocked
+                ? replaceBlocked
+                : () {
+                    if (v.active!()) unawaited(v.userSeek(target));
+                  },
           ),
         ),
       );
@@ -479,7 +465,6 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           initial: initial,
           fallback: fallback,
           direct: true,
-          recoveringSeek: recoveringSeek,
         );
       }
       if (fallback != null &&
@@ -510,12 +495,18 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     remember();
   }
 
+  bool _background = false;
+  void _pipChanged() {
+    if (_background && !inPip.value) pause();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _retryResume();
-    if (state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+    _background =
+        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
+    if (state == AppLifecycleState.detached ||
+        (_background && (!inPip.value || appLocked || !widget.active))) {
       pause();
     }
   }
@@ -524,6 +515,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     lockState.removeListener(_retryResume);
+    inPip.removeListener(_pipChanged);
     save?.cancel();
     _stallLimit?.cancel();
     resumeTimer?.cancel();

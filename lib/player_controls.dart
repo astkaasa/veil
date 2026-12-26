@@ -138,7 +138,7 @@ class _ControlState extends State<_Controls> {
           v.seekUnavailable
               ? '暂不支持跳转'
               : v.hasManualIntent
-              ? '获取时长后跳转'
+              ? '正在等待定位'
               : clockText(v.target),
         );
       }
@@ -298,7 +298,12 @@ class _ControlState extends State<_Controls> {
     if (!playing) await v.play();
     if (!mounted) return;
     inPip.value = true;
-    final ok = await bridge.invokeMethod<bool>('pip');
+    bool? ok;
+    try {
+      ok = await bridge.invokeMethod<bool>('pip');
+    } on PlatformException {
+      ok = false;
+    }
     if (ok != true) {
       inPip.value = false;
       if (mounted) banner('此设备不支持画中画');

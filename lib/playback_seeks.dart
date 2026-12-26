@@ -32,6 +32,7 @@ class PlaybackSeeks {
   Completer<void>? _batch;
   Timer? _check, _watchdog;
   void Function()? onBlocked;
+  bool _replaced = false;
 
   void _replaceIfBlocked() {
     if (_closed ||
@@ -41,15 +42,22 @@ class PlaybackSeeks {
         !canSend())
       return;
     _watchdog = null;
-    onBlocked?.call();
+    if (_replaced) {
+      failed(target);
+    } else {
+      onBlocked?.call();
+    }
   }
 
   _Landing? _late;
   _Deadline? _deadline;
   bool _closed = false;
   int _generation = 0;
-  bool _recovering = false;
-  bool get recovering => _recovering;
+  // While the decoder is unresponsive its reported clock may reset or
+  // drift. Keep the last pre-command position separate from the new target.
+  Duration? _blockedOrigin;
+  bool get recovering => _blockedOrigin != null;
+  Duration get checkpoint => _blockedOrigin ?? position();
   bool unavailable = false;
   int revision = 0;
 
@@ -103,6 +111,9 @@ class PlaybackSeeks {
   // Preserve an outstanding gesture and its original deadline when switching
   // quality. In-flight callbacks on the old player cannot update the new one.
   void inherit(PlaybackSeeks old) {
+    // Manual reload, automatic recovery and a quality switch share the
+    // replacement budget until the decoder confirms the migrated target.
+    _replaced = old.recovering || old._replaced;
     final last = old._landing ?? old._late;
     _next =
         old._next ??
@@ -172,7 +183,7 @@ class PlaybackSeeks {
           if (_closed || _next == null) break;
           // Release UI waiters but retain the single native writer. The
           // command may still succeed. Never race it with another seek.
-          _recovering = true;
+          _blockedOrigin = origin;
           final lateLanding = _next == request
               ? _Landing(origin, to, request.manual)
               : null;
@@ -236,7 +247,7 @@ class PlaybackSeeks {
     _watchdog?.cancel();
     _watchdog = null;
     _late = null;
-    _recovering = false;
+    _blockedOrigin = null;
     if (!_known && _next != null) _deadline ??= _Deadline(this);
     revision++;
     if (accepted &&
@@ -260,6 +271,7 @@ class PlaybackSeeks {
       return landing.finalRead ? ClockSample.progress : ClockSample.stale;
     }
     _clearLanding();
+    _replaced = false;
     return landing.manual ? ClockSample.manual : ClockSample.resume;
   }
 

@@ -33,6 +33,21 @@ class _Host extends LateDurationHost {
   Future<List<int>> heights(int playerId) async => [];
 }
 
+// Each replacement really starts at zero. No seek is acknowledged.
+class _Frozen extends FakeMedia {
+  @override
+  Future<int> create(DataSource source) async {
+    position = Duration.zero;
+    return super.create(source);
+  }
+
+  @override
+  Future<void> seekTo(int id, Duration p) async {
+    positions.add(p);
+    await Completer<void>().future;
+  }
+}
+
 class _Order extends FakeMedia {
   final gate = Completer<void>();
   @override
@@ -125,6 +140,60 @@ void main() {
     await t.pumpWidget(const SizedBox());
   }
 
+  for (final mode in ['auto', 'manual', 'background', 'progress']) {
+    testWidgets(
+      'blocked replacement keeps checkpoint and bounds retries ($mode)',
+      (t) async {
+        VideoPlayerPlatform.instance = media = _Frozen()..duration = known;
+        final m = await open(t);
+        await move(t, 45);
+        if (mode != 'progress') await m.video!.pause();
+        m.remember();
+        expect(hist['clock'], 45000);
+        unawaited(m.video!.userSeek(const Duration(seconds: 70)));
+        await t.pump(const Duration(milliseconds: 3100));
+        if (mode == 'manual') {
+          await t.pump(const Duration(milliseconds: 300));
+          await t.tap(find.text('重新加载'));
+          await t.pump();
+        } else {
+          await t.pump(const Duration(milliseconds: 8100));
+        }
+        await t.pump(const Duration(milliseconds: 3100));
+        await t.pump();
+        expect(m.ready, isTrue);
+        expect(m.video!.current, Duration.zero);
+        expect(m.video!.playing, mode == 'progress');
+        if (mode == 'progress') await move(t, 5);
+        if (mode == 'background')
+          m.didChangeAppLifecycleState(AppLifecycleState.hidden);
+        await t.pump(const Duration(seconds: 20));
+        await close(t);
+        expect(media.count, 2);
+        expect(media.positions.map((p) => p.inSeconds), [70, 70]);
+        expect(hist['clock'], 45000);
+        expect(watched['clock']['pos'], 45000);
+      },
+    );
+  }
+
+  testWidgets('PiP remains active through hidden and paused until exit', (
+    t,
+  ) async {
+    media.duration = known;
+    final m = await open(t);
+    inPip.value = true;
+    addTearDown(() => inPip.value = false);
+    for (final state in [AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      m.didChangeAppLifecycleState(state);
+      await t.pump();
+      expect(m.video!.playing, isTrue);
+    }
+    inPip.value = false;
+    await t.pump();
+    expect(m.video!.playing, isFalse);
+    await close(t);
+  });
   testWidgets('A. older resume point survives seek timeout and late length', (
     t,
   ) async {

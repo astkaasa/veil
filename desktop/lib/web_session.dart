@@ -33,6 +33,9 @@ class WebSession {
   static const _channel = MethodChannel('veil/desktop');
   final _sites = <int>{};
   Webview? _anchor, _visible;
+  Future<bool>? _profileExists;
+  bool get _browserStarted => _anchor != null || _starting != null;
+  String get _profilePath => '${directory.path}\\WebView2';
   bool _hasDocument = false;
   bool _disposed = false, _busy = false;
   bool get busy => _busy || _clearing;
@@ -40,12 +43,13 @@ class WebSession {
   Future<void> _queue = Future.value();
 
   Future<Webview> _window({String? title}) async {
+    _profileExists = null;
     final view = await create(
       configuration: CreateConfiguration(
         title: title ?? 'Veil',
         openHidden: title == null,
         titleBarHeight: 0,
-        userDataFolderWindows: '${directory.path}\\WebView2',
+        userDataFolderWindows: _profilePath,
         denyCameraAndMicrophone: true,
         windowWidth: 960,
         windowHeight: 720,
@@ -221,6 +225,15 @@ class WebSession {
     final generation = _generation;
     final String? value;
     if (windows) {
+      // A fresh installation has no profile to query. A persisted profile
+      // remains authoritative even if catalog routing metadata is missing.
+      if (!_browserStarted) {
+        final exists = await (_profileExists ??= Directory(
+          _profilePath,
+        ).exists());
+        if (!exists && !_browserStarted) return null;
+      }
+      if (_disposed || _clearing || generation != _generation) return null;
       await _prepare();
       final anchor = _anchor;
       if (anchor == null || generation != _generation) return null;
@@ -256,7 +269,8 @@ class WebSession {
           anchor.close();
           await anchor.onClose.timeout(const Duration(seconds: 5));
         }
-        final path = '${directory.path}\\WebView2';
+        _profileExists = null;
+        final path = _profilePath;
         await WebviewWindow.clearAll(userDataFolderWindows: path);
         if (await Directory(path).exists()) throw StateError('Profile in use');
       } else {

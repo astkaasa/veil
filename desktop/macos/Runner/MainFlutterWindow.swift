@@ -61,12 +61,24 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate, WKUIDelegate, NSWindowD
     RegisterGeneratedPlugins(registry: controller)
     let channel = FlutterMethodChannel(name: "veil/desktop", binaryMessenger: controller.engine.binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in
-      guard let self = self else { result(nil); return }
+      guard let self = self else {
+        result(FlutterError(code: "window_closed", message: "Window unavailable", details: nil))
+        return
+      }
       switch call.method {
       case "mediaCookies":
         guard let raw = call.arguments as? String, let url = URL(string: raw),
               url.scheme == "https", let host = url.host?.lowercased() else { result(nil); return }
+        // WebKit provides no storage error argument. Treat a missing callback
+        // separately from a successful empty list and ignore late replies.
+        var reply: FlutterResult? = result
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+          reply?(FlutterError(code: "cookie_timeout", message: "Cookie store timeout", details: nil))
+          reply = nil
+        }
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+          guard let respond = reply else { return }
+          reply = nil
           let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "/"
           let matching = cookies.filter { cookie in
             let domain = cookie.domain.lowercased()
@@ -77,7 +89,7 @@ class MainFlutterWindow: NSWindow, WKNavigationDelegate, WKUIDelegate, NSWindowD
             return scoped && (cookie.expiresDate ?? .distantFuture) > Date()
               && (path == cookie.path || path.hasPrefix(prefix))
           }.sorted { $0.path.count > $1.path.count }
-          result(HTTPCookie.requestHeaderFields(with: matching)["Cookie"])
+          respond(HTTPCookie.requestHeaderFields(with: matching)["Cookie"])
         }
       case "showSite":
         guard self.panel == nil, let args = call.arguments as? [String], args.count == 2,

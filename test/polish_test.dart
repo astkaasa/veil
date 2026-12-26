@@ -70,6 +70,23 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('PiP exit while paused immediately restores the privacy lock', (
+    t,
+  ) async {
+    prefs['lock'] = true;
+    await t.pumpWidget(const MaterialApp(home: PrivacyGate(SizedBox())));
+    await t.tap(find.text('解锁 Veil'));
+    await t.pumpAndSettle();
+    inPip.value = true;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    expect(appLocked, isFalse);
+    inPip.value = false;
+    await t.pump();
+    expect(appLocked, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('appearance, privacy and cache controls fit small phone', (
     t,
   ) async {

@@ -406,6 +406,8 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onStop(){
         super.onStop();
+        // A stopped activity no longer owns a visible PiP surface.
+        if(!isChangingConfigurations() && channel!=null)channel.invokeMethod("pipChanged",false);
         if(secure && session!=null && !isChangingConfigurations())session.dismiss();
     }
     @Override protected void onDestroy(){
