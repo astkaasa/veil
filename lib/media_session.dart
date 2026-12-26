@@ -29,6 +29,7 @@ class MediaSession {
     this._headers,
     this._client,
     this._poolKey,
+    this._stamp,
     this.timing,
   );
   final HttpServer _server;
@@ -37,7 +38,7 @@ class MediaSession {
   final Map<String, String> _headers;
   final HttpClient _client;
   final String? _poolKey;
-  final int _stamp = startupMemory.epoch;
+  final int _stamp;
   final StartupAttempt? timing;
   int _busy = 0;
   final _pending = <Uri, Future<String?>>{};
@@ -72,8 +73,10 @@ class MediaSession {
     StartupAttempt? timing,
   }) async {
     if (!allowed(source)) throw ArgumentError('Unsupported media origin');
+    final stamp = timing?.trace.epoch ?? startupMemory.epoch;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final poolKey = source.scheme == 'https' && timing != null
+    final poolKey =
+        source.scheme == 'https' && timing != null && startupMemory.valid(stamp)
         ? source.origin
         : null;
     final session = MediaSession._(
@@ -83,6 +86,7 @@ class MediaSession {
       headers,
       startupMemory.take(poolKey),
       poolKey,
+      stamp,
       timing,
     );
     session._client

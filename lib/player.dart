@@ -86,10 +86,12 @@ class Movie extends StatefulWidget {
     this.onPlay,
     this.onSitePlayer,
     this.onRetry,
+    this.onRefreshSource,
     this.startup,
     super.key,
   });
   final StartupTrace? startup;
+  final Future<bool> Function()? onRefreshSource;
   final bool active;
   final VoidCallback? onSitePlayer, onRetry, onPlay;
   final Catalog page;
@@ -98,11 +100,14 @@ class Movie extends StatefulWidget {
   State<Movie> createState() => MovieState();
 }
 
+// A source gets a single transport switch. An explicit retry path cannot
+// consult a learned preference or switch back to the path it just tried.
+enum _Path { automatic, session, direct }
+
 enum _MovieView { loading, controls, error }
 
 class MovieState extends State<Movie> with WidgetsBindingObserver {
   PlaybackController? video;
-  final _stamp = startupMemory.epoch;
   bool suggestSite = false;
   bool get accessDenied =>
       failed ? suggestSite : _accessDenied(video?.value.errorDescription);
@@ -142,7 +147,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         (_resume != null && !v.seeks.recovering && v.current >= _resume!)) {
       _resume = null;
     }
-    if (v.value.hasError) startupMemory.evict(widget.page.url);
+    if (v.value.hasError && v.timing?.trace.current == true)
+      startupMemory.evict(widget.page.url);
     if (v.value.hasError || v.value.isCompleted) remember();
   }
 
@@ -366,8 +372,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     bool autoPlay = true,
     String? fallback,
     bool initial = false,
-    bool direct = false,
-    bool retry = false,
+    _Path path = _Path.automatic,
   }) async {
     wantPlay = autoPlay;
     if (ready) remember();
@@ -384,9 +389,9 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     quality = choice;
     final v = PlaybackController(
       Uri.parse(widget.page.sources[choice]!),
-      direct: direct,
+      direct: path == _Path.direct,
       timing: widget.startup?.begin(),
-      learn: widget.startup != null && !retry && !direct,
+      learn: widget.startup != null && path == _Path.automatic,
       httpHeaders: {
         ...mediaHeaders(widget.page.url, widget.page.sources[choice]!),
         if (widget.page.agent != null) 'User-Agent': widget.page.agent!,
@@ -414,7 +419,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
           !widget.page.sourceCached &&
           choice == '自动') {
         startupMemory.remember(
-          _stamp,
+          v.timing!.trace.epoch,
           widget.page.url,
           v.dataSource,
           widget.page.agent,
@@ -428,9 +433,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     };
     void replaceBlocked() {
       if (!v.active!() || !v.seeks.recovering) return;
-      unawaited(
-        load(quality, resumePosition, autoPlay: v.playing, direct: direct),
-      );
+      unawaited(load(quality, resumePosition, autoPlay: v.playing, path: path));
     }
 
     v.seeks.onBlocked = replaceBlocked;
@@ -456,47 +459,35 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     v.addListener(playbackChanged);
     update(() => _view = _MovieView.loading);
     unawaited(old?.dispose());
-    try {
-      if (!mounted || video != v) return;
-      await v.initialize();
-      if (!mounted || video != v) return;
-      v.watchLength();
-      await v.prepare();
-      if (!mounted || video != v) return;
-      v.timing?.prepared = v.timing?.elapsed;
-      if (v.value.hasError) throw StateError(v.value.errorDescription!);
-      if (speed != 1) await v.setPlaybackSpeed(speed);
-      if (!mounted || video != v) return;
-      update(() => _view = _MovieView.controls);
-      unawaited(discover(v));
-      if (wantPlay &&
-          widget.active &&
-          !appLocked &&
-          (fullRoute?.isCurrent ?? ModalRoute.of(context)?.isCurrent) == true &&
-          host.foreground) {
-        await v.play();
-      }
-    } catch (error) {
+    Future<void> recover(Object error, {bool? requested}) async {
       if (!mounted || video != v) return;
       screen(false);
-      if (!retry &&
-          !direct &&
-          (v.canRetryDirect || v.usedPreferred) &&
-          v.active!()) {
+      final startup = v.timing;
+      final lateError = requested != null;
+      final canRecover =
+          v.active!() &&
+          (startup == null ||
+              (startup.trace.current && startup.advance == null)) &&
+          (fullRoute?.isCurrent ?? ModalRoute.of(context)?.isCurrent) == true;
+      final checkpoint = resumePosition;
+      if (lateError) wantPlay = requested;
+      if (canRecover &&
+          path == _Path.automatic &&
+          (v.canRetryDirect || v.usedPreferred)) {
         return load(
           choice,
-          position,
+          checkpoint,
           autoPlay: wantPlay,
           initial: initial,
           fallback: fallback,
-          direct: !v.usedPreferred,
-          retry: true,
+          path: v.usedPreferred ? _Path.session : _Path.direct,
         );
       }
-      if (fallback != null &&
+      if (!lateError &&
+          fallback != null &&
           widget.active &&
           widget.page.sources[fallback] != widget.page.sources[choice]) {
-        await load(fallback, position, autoPlay: wantPlay, initial: initial);
+        await load(fallback, checkpoint, autoPlay: wantPlay, initial: initial);
         if (mounted && ready && quality == fallback && widget.active) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('$choice 暂不可用，已切换到 $fallback')),
@@ -504,13 +495,18 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         }
         return;
       }
-      startupMemory.evict(widget.page.url);
-      if (widget.startup?.hit == true &&
+      if (canRecover &&
           initial &&
-          widget.onRetry != null &&
-          v.active!()) {
-        widget.startup!.hit = false;
-        widget.onRetry!();
+          widget.page.sourceCached &&
+          widget.onRefreshSource != null) {
+        update(() => _view = _MovieView.loading);
+        final refreshed = await widget.onRefreshSource!();
+        if (!mounted || video != v) return;
+        if (refreshed && v.active!() && startup?.trace.current == true) {
+          return load('自动', checkpoint, autoPlay: wantPlay, initial: true);
+        }
+      } else if (lateError) {
+        // Keep the mounted controls and fullscreen error actions.
         return;
       }
       v.removeListener(playbackChanged);
@@ -521,6 +517,37 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         _view = _MovieView.error;
       });
     }
+
+    try {
+      if (!mounted || video != v) return;
+      await v.initialize();
+      if (!mounted || video != v) return;
+      v.watchLength();
+      await v.prepare();
+      if (!mounted || video != v) return;
+      v.timing?.prepared = v.timing?.elapsed;
+      if (speed != 1) await v.setPlaybackSpeed(speed);
+      if (!mounted || video != v) return;
+      if (v.value.hasError) throw StateError(v.value.errorDescription!);
+      // Once controls are visible the user can pause even while play() is
+      // pending. From here the controller owns delivery of startup failures.
+      Future<void>? recovery;
+      v.onStartupFailure = (error, requested) {
+        recovery = recover(error, requested: requested);
+      };
+      update(() => _view = _MovieView.controls);
+      unawaited(discover(v));
+      if (wantPlay &&
+          widget.active &&
+          !appLocked &&
+          (fullRoute?.isCurrent ?? ModalRoute.of(context)?.isCurrent) == true &&
+          host.foreground) {
+        await v.play();
+      }
+      if (recovery != null) await recovery;
+    } catch (error) {
+      await recover(error);
+    }
   }
 
   void pause() {
@@ -530,18 +557,22 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     remember();
   }
 
-  bool _background = false;
   void _pipChanged() {
-    if (_background && !inPip.value) pause();
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!inPip.value &&
+        (state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused)) {
+      pause();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _retryResume();
-    _background =
+    final background =
         state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
     if (state == AppLifecycleState.detached ||
-        (_background && (!inPip.value || appLocked || !widget.active))) {
+        (background && (!inPip.value || appLocked || !widget.active))) {
       pause();
     }
   }

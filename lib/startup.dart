@@ -5,9 +5,29 @@ import 'prefs.dart';
 
 /// One page visit. Times are monotonic; attempts never contain URLs or tokens.
 class StartupTrace {
+  // Capture before detail lookup, not when a decoder eventually opens.
+  final epoch = startupMemory.epoch;
+  bool get current => epoch == startupMemory.epoch;
   final watch = Stopwatch()..start();
   int get now => watch.elapsedMilliseconds;
   int? detail, resolve;
+  int? _refreshStart, _refreshDetail;
+  bool beginRefresh() {
+    if (!current || !hit || _refreshStart != null) return false;
+    _refreshStart = now;
+    parallel = false;
+    resolve = null;
+    return true;
+  }
+
+  void detailReady() {
+    if (_refreshStart == null) {
+      detail = now;
+    } else {
+      _refreshDetail = now - _refreshStart!;
+    }
+  }
+
   bool parallel = false, hit = false;
   final attempts = <StartupAttempt>[];
   StartupAttempt begin() {
@@ -19,10 +39,10 @@ class StartupTrace {
 
   String report() => [
     if (detail != null) '详情加载  $detail ms',
-    if (hit)
-      '播放源  内存命中'
-    else if (resolve != null)
-      '动态解析  $resolve ms${parallel ? '（与详情重叠）' : ''}',
+    if (hit) '播放源  内存命中',
+    if (_refreshStart != null) '重新获取播放源  ·  页面进入后 $_refreshStart ms 开始',
+    if (_refreshDetail != null) '重新加载详情  $_refreshDetail ms',
+    if (resolve != null) '动态解析  $resolve ms${parallel ? '（与详情重叠）' : ''}',
     for (final a in attempts) a.report(),
     '各阶段可能重叠。直连由系统播放器请求，不提供分片明细。',
   ].join('\n\n');
@@ -43,10 +63,10 @@ class StartupAttempt {
     if (playlist != null) '首份列表  $playlist ms',
     if (media != null) '首个媒体响应  $media ms',
     if (status != null) '上游 HTTP $status',
-    if (failed != null) '打开失败  $failed ms',
     if (ready != null) '播放器就绪  $ready ms',
     if (prepared != null) '定位准备完成  $prepared ms',
     if (frame != null) 'Media3 创建至首帧  $frame ms',
+    if (failed != null) '打开失败  $failed ms',
     if (advance != null) '首次进度推进  $advance ms（从页面进入共 ${start + advance!} ms）',
     if (measuring) '等待播放进度  $elapsed ms',
   ].join('\n');

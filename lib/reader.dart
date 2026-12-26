@@ -119,6 +119,13 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     }
   }
 
+  Future<Map<String, String>?> _takeProbe(String address, StartupTrace trace) {
+    final early = _early;
+    _early = null;
+    _earlyUrl = null;
+    return early ?? _probe(address, trace);
+  }
+
   void _cancelEarly() {
     final active = _earlyUrl;
     _earlyUrl = null;
@@ -397,6 +404,33 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     if (p.next == p.url) p.next = '';
   }
 
+  Future<Catalog> _readPage(
+    String address,
+    StartupTrace trace, {
+    required bool refresh,
+  }) async {
+    if (refresh) startupMemory.evict(address);
+    final detail = catalogs.get(address, widget.loader, refresh: refresh);
+    if (!host.desktop &&
+        widget.active &&
+        host.foreground &&
+        !appLocked &&
+        site == 1 &&
+        Bookmark.parse(address, '')?.kind == Kind.video &&
+        !startupMemory.contains(address)) {
+      trace.parallel = true;
+      _earlyUrl = address;
+      _early = _probe(address, trace);
+    }
+    final data = await detail;
+    trace.detailReady();
+    if (data.probeMs != null) {
+      trace.resolve = data.probeMs;
+      trace.parallel = true;
+    }
+    return data;
+  }
+
   Future<void> load(
     String address, {
     bool refresh = false,
@@ -433,26 +467,9 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     });
     try {
       final trace = startup = StartupTrace();
-      if (refresh) startupMemory.evict(address);
-      final detail = catalogs.get(address, widget.loader, refresh: refresh);
-      if (!host.desktop &&
-          widget.active &&
-          host.foreground &&
-          !appLocked &&
-          site == 1 &&
-          Bookmark.parse(address, '')?.kind == Kind.video &&
-          !startupMemory.contains(address)) {
-        trace.parallel = true;
-        _earlyUrl = address;
-        _early = _probe(address, trace);
-      }
-      final data = await detail;
+      final data = await _readPage(address, trace, refresh: refresh);
       if (!mounted || ticket != epoch) return;
-      trace.detail = trace.now;
-      if (data.probeMs != null) {
-        trace.resolve = data.probeMs;
-        trace.parallel = true;
-      }
+      if (!trace.current && data.video) throw StateError('Session changed');
       if (!refresh &&
           data.video &&
           !data.verify &&
@@ -1062,15 +1079,61 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       sourceError = null;
     });
     try {
-      final early = _early;
-      _early = null;
-      _earlyUrl = null;
-      final info = await (early ?? _probe(p.url, startup));
+      final info = await _takeProbe(p.url, startup);
       if (!mounted || ticket != requestId || page != p) return;
+      if (!startup.current) {
+        sourceError = 'stale';
+        return;
+      }
       if (!acceptStream(p, info)) sourceError = info?['error'] ?? 'timeout';
     } finally {
       if (mounted && requestId == ticket && page == p) {
         setState(() => resolving = false);
+      }
+    }
+  }
+
+  // Refresh only the failed cached source. Keep the Movie mounted so that
+  // fullscreen, pause intent and the seek checkpoint survive the second read.
+  Future<bool> _refreshSource(Catalog p) async {
+    final trace = startup;
+    if (page != p || !p.sourceCached || !trace.beginRefresh()) return false;
+    cancelResolve();
+    final ticket = requestId;
+    bool current() =>
+        mounted &&
+        requestId == ticket &&
+        page == p &&
+        trace == startup &&
+        trace.current &&
+        widget.active &&
+        !appLocked &&
+        host.foreground;
+    setState(() => resolving = true);
+    try {
+      final data = await _readPage(p.url, trace, refresh: true);
+      if (!current() ||
+          data.verify ||
+          !data.video ||
+          data.sourceCached ||
+          data.url != p.url)
+        return false;
+      if (data.sources.isEmpty && !host.desktop) {
+        final info = await _takeProbe(data.url, trace);
+        if (!current() || !acceptStream(data, info)) return false;
+      }
+      final source = data.sources['自动'];
+      if (source == null) return false;
+      p.sources['自动'] = source;
+      p.agent = data.agent;
+      p.sourceCached = false;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      if (requestId == ticket) {
+        _cancelEarly();
+        if (mounted) setState(() => resolving = false);
       }
     }
   }
@@ -1082,7 +1145,11 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     if (p == null) return;
     final ticket = requestId;
     startupMemory.clear();
-    setState(() => sourceError = null);
+    final visit = StartupTrace();
+    setState(() {
+      startup = visit;
+      sourceError = null;
+    });
     Map<String, String>? info;
     try {
       info = await host.sitePlayer(url);
@@ -1090,6 +1157,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       info = {'error': 'engine'};
     }
     if (!mounted || ticket != requestId || page != p) return;
+    if (!visit.current || visit != startup) return;
     // A manual visit can renew credentials without changing the media URL.
     // Keep retries explicit so closing the window cannot trigger a loop.
     final current = movie.currentState;
@@ -1154,12 +1222,14 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       return;
     }
     setState(() {});
+    p.sourceCached = false;
     if (current != null) {
       await current.load('自动', current.resumePosition);
     }
   }
 
   String get sourceStatus => switch (sourceError) {
+    'stale' => '会话已更新，请重新获取播放源',
     'verify' => '请先完成站点验证',
     'network' => '页面加载失败，请检查网络',
     'timeout' => '获取超时，可在站点播放后点「切换原生播放」',
@@ -1214,6 +1284,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                                         ? null
                                         : sourceError == 'verify'
                                         ? session
+                                        : sourceError == 'stale'
+                                        ? () => load(url, refresh: true)
                                         : () => resolveNative(p, manual: true),
                                     style: FilledButton.styleFrom(
                                       disabledForegroundColor: Colors.white,
@@ -1268,6 +1340,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                   active: widget.active,
                   onPlay: previews.stop,
                   onSitePlayer: sitePlayer,
+                  onRefreshSource: () => _refreshSource(p),
                   onRetry: () => load(url, refresh: true),
                 ),
         ),
@@ -1339,7 +1412,8 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                         (i) => i,
                       ).takeWhile(
                         (_) =>
-                            startup.attempts.lastOrNull?.measuring ?? resolving,
+                            resolving ||
+                            startup.attempts.lastOrNull?.measuring == true,
                       ),
                   builder: (_, _) => Text(startup.report()),
                 ),

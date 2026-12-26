@@ -76,7 +76,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
   MediaSession? _session;
   final bool _mix, _direct, _learn;
   final StartupAttempt? timing;
-  final _stamp = startupMemory.epoch;
+  int get _stamp => timing?.trace.epoch ?? startupMemory.epoch;
   bool _preferred = false;
   bool get usedPreferred => _preferred;
   String get _key =>
@@ -87,6 +87,9 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
   }
 
   void Function()? onProgress;
+  // Installed at the handoff from initialization to interactive controls.
+  // The first real progress sample permanently ends recovery for this handle.
+  void Function(Object error, bool requested)? onStartupFailure;
   Future<void> _readFrame(int id) async {
     try {
       final value = await tracks.invokeMethod<int>('firstFrame', {
@@ -201,7 +204,10 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
         !mediaDestination(site, uri) ||
         !host.mediaSession(site))
       return _source;
-    if (_learn && anonymousCdnSource(_source) && startupMemory.prefer(_key)) {
+    if (_learn &&
+        startupMemory.valid(_stamp) &&
+        anonymousCdnSource(_source) &&
+        startupMemory.prefer(_key)) {
       // Never apply a public route hint to an authenticated request.
       try {
         final cookie = await host
@@ -294,15 +300,22 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
 
   void _fail(Object error) {
     if (!_live && _phase != PlaybackPhase.creating) return;
-    if (timing?.measuring == true) timing!.failed = timing!.elapsed;
+    final starting = timing?.measuring == true && !value.isCompleted;
+    final requested = _requested;
+    if (starting) timing!.failed = timing!.elapsed;
     if (_preferred || _direct) _recordRoute(false);
     _anonymousDenial =
-        _phase == PlaybackPhase.creating && _session?.anonymousDenial == true;
+        (_phase == PlaybackPhase.creating || starting) &&
+        _session?.anonymousDenial == true;
     _phase = PlaybackPhase.failed;
     _opening?.cancel();
     _requested = false;
     _clock?.cancel();
-    seeks.dispose();
+    if (starting) {
+      seeks.retire();
+    } else {
+      seeks.dispose();
+    }
     if (!_ready.isCompleted) _ready.completeError(error);
     value = value.copyWith(
       isPlaying: false,
@@ -314,6 +327,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
           : 'video',
     );
     unawaited(_release());
+    if (starting) onStartupFailure?.call(error, requested);
   }
 
   void watchLength([Stream<Duration>? updates]) {
@@ -445,6 +459,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
         !seeks.recovering &&
         timing?.measuring == true) {
       timing!.advance = timing!.elapsed;
+      onStartupFailure = null;
       _recordRoute(_preferred || _direct);
       if (Platform.isAndroid) unawaited(_readFrame(_id!));
       onProgress?.call();

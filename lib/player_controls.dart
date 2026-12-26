@@ -305,7 +305,7 @@ class _ControlState extends State<_Controls> {
       ok = false;
     }
     if (ok != true) {
-      inPip.value = false;
+      inPip.stopped();
       if (mounted) banner('此设备不支持画中画');
     }
   }

@@ -185,15 +185,46 @@ void main() {
     inPip.value = true;
     addTearDown(() => inPip.value = false);
     for (final state in [AppLifecycleState.hidden, AppLifecycleState.paused]) {
-      m.didChangeAppLifecycleState(state);
+      t.binding.handleAppLifecycleStateChanged(state);
       await t.pump();
       expect(m.video!.playing, isTrue);
     }
     inPip.value = false;
+    inPip.stopped();
     await t.pump();
     expect(m.video!.playing, isFalse);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await close(t);
   });
+
+  for (final exitFirst in [true, false]) {
+    testWidgets('return from PiP keeps playback intent, exitFirst=$exitFirst', (
+      t,
+    ) async {
+      media.duration = known;
+      final m = await open(t);
+      inPip.value = true;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(m.video!.playing, isTrue);
+      if (exitFirst) inPip.value = false;
+      await t.pump(const Duration(milliseconds: 60));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      inPip.value = false;
+      await t.pump(const Duration(seconds: 1));
+      expect(m.video!.playing, isTrue);
+      expect(media.plays, [1]);
+      await m.video!.pause();
+      inPip.value = true;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      inPip.value = false;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump(const Duration(seconds: 1));
+      expect(m.video!.playing, isFalse);
+      expect(media.plays, [1]);
+      await close(t);
+    });
+  }
   testWidgets('A. older resume point survives seek timeout and late length', (
     t,
   ) async {

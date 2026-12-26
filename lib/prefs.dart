@@ -8,7 +8,47 @@ final prefs = <String, dynamic>{};
 final watched = <String, dynamic>{};
 final queries = <String, dynamic>{};
 final settingsVersion = ValueNotifier(0);
-final inPip = ValueNotifier(false);
+
+// Android can report an expansion before Flutter has resumed. Both playback
+// and the privacy gate should see one settled exit, never a transient stop.
+final inPip = PipVisibility();
+
+class PipVisibility extends ValueNotifier<bool> with WidgetsBindingObserver {
+  PipVisibility() : super(false);
+  bool _exiting = false;
+
+  @override
+  set value(bool visible) {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!visible &&
+        value &&
+        (state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused)) {
+      if (!_exiting) WidgetsBinding.instance.addObserver(this);
+      _exiting = true;
+      return;
+    }
+    _settle(visible);
+  }
+
+  // onStop is conclusive even when Flutter was already paused inside PiP.
+  void stopped() => _settle(false);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.detached) {
+      stopped();
+    }
+  }
+
+  void _settle(bool visible) {
+    if (_exiting) WidgetsBinding.instance.removeObserver(this);
+    _exiting = false;
+    super.value = visible;
+  }
+}
+
 final lockState = ValueNotifier(false);
 bool get appLocked => lockState.value;
 set appLocked(bool value) => lockState.value = value;

@@ -114,15 +114,28 @@ class PlaybackSeeks {
     // Manual reload, automatic recovery and a quality switch share the
     // replacement budget until the decoder confirms the migrated target.
     _replaced = old.recovering || old._replaced;
-    final last = old._landing ?? old._late;
-    _next =
-        old._next ??
-        (last == null
-            ? null
-            : (offset: last.target, fraction: null, manual: last.manual));
+    _next = old._outstanding;
     _deadline = old._deadline;
     _deadline?.owner = this;
     old._deadline = null;
+  }
+
+  _SeekRequest? get _outstanding {
+    final last = _landing ?? _late;
+    return _next ??
+        (last == null
+            ? null
+            : (offset: last.target, fraction: null, manual: last.manual));
+  }
+
+  // Freeze a failed handle until its owner replaces or disposes it. Only the
+  // original deadline may still expire, so a retry never extends a gesture.
+  void retire() {
+    _closed = true;
+    _watchdog?.cancel();
+    _next = _outstanding;
+    _late = null;
+    _clearLanding();
   }
 
   void _expire() {
