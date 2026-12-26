@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:veil/playback_controller.dart';
 import 'package:veil/media_session.dart';
 import 'package:veil/platform.dart';
+import 'package:veil/startup.dart';
 import 'package:veil_desktop/video.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -387,10 +388,15 @@ void main() {
       }
       await r.response.close();
     });
+    startupMemory.clear();
+    addTearDown(startupMemory.clear);
+    final trace = StartupTrace();
     _LocalCdn(entry).register();
     PlaybackController open(bool direct) => PlaybackController(
       _playlist,
       direct: direct,
+      learn: !direct,
+      timing: trace.begin(),
       httpHeaders: const {
         'Origin': 'https://missav.ws',
         'Referer': 'https://missav.ws/',
@@ -413,6 +419,16 @@ void main() {
     expect(retry.current.inMilliseconds, greaterThanOrEqualTo(500));
     expect(requests, containsAll(['/blocked.m3u8', '/main.m3u8', '/part0.ts']));
     expect(retry.canRetryDirect, isFalse);
+    expect(trace.attempts.first.status, 403);
+    expect(trace.attempts.last.advance, isNotNull);
+    final before = requests.length;
+    final repeat = open(false);
+    addTearDown(repeat.dispose);
+    await repeat.initialize();
+    expect(repeat.usedPreferred, isTrue);
+    expect(requests.skip(before), isNot(contains('/blocked.m3u8')));
+    expect(trace.report(), isNot(contains('surrit')));
+    print('HLS STARTUP ${trace.report()}');
   });
   for (final status in [401, 403, 404, 302]) {
     test('playlist open failure with HTTP $status', () async {

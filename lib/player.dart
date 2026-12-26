@@ -11,6 +11,7 @@ import 'highlights.dart';
 import 'playback_controller.dart';
 import 'prefs.dart';
 import 'quality.dart';
+import 'startup.dart';
 
 export 'preview.dart' show ClipPreview;
 
@@ -85,8 +86,10 @@ class Movie extends StatefulWidget {
     this.onPlay,
     this.onSitePlayer,
     this.onRetry,
+    this.startup,
     super.key,
   });
+  final StartupTrace? startup;
   final bool active;
   final VoidCallback? onSitePlayer, onRetry, onPlay;
   final Catalog page;
@@ -99,6 +102,7 @@ enum _MovieView { loading, controls, error }
 
 class MovieState extends State<Movie> with WidgetsBindingObserver {
   PlaybackController? video;
+  final _stamp = startupMemory.epoch;
   bool suggestSite = false;
   bool get accessDenied =>
       failed ? suggestSite : _accessDenied(video?.value.errorDescription);
@@ -138,6 +142,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
         (_resume != null && !v.seeks.recovering && v.current >= _resume!)) {
       _resume = null;
     }
+    if (v.value.hasError) startupMemory.evict(widget.page.url);
     if (v.value.hasError || v.value.isCompleted) remember();
   }
 
@@ -362,6 +367,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     String? fallback,
     bool initial = false,
     bool direct = false,
+    bool retry = false,
   }) async {
     wantPlay = autoPlay;
     if (ready) remember();
@@ -379,6 +385,8 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     final v = PlaybackController(
       Uri.parse(widget.page.sources[choice]!),
       direct: direct,
+      timing: widget.startup?.begin(),
+      learn: widget.startup != null && !retry && !direct,
       httpHeaders: {
         ...mediaHeaders(widget.page.url, widget.page.sources[choice]!),
         if (widget.page.agent != null) 'User-Agent': widget.page.agent!,
@@ -400,6 +408,19 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     v.active = () =>
         mounted && video == v && widget.active && !appLocked && host.foreground;
     v.beforePlay = () => _applyResume(v);
+    v.onProgress = () {
+      if (video == v &&
+          !privateSession &&
+          !widget.page.sourceCached &&
+          choice == '自动') {
+        startupMemory.remember(
+          _stamp,
+          widget.page.url,
+          v.dataSource,
+          widget.page.agent,
+        );
+      }
+    };
     v.onConfirmed = (manual, actual) {
       _resume = null;
       if (manual && actual.inSeconds < 3) remember();
@@ -442,6 +463,7 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
       v.watchLength();
       await v.prepare();
       if (!mounted || video != v) return;
+      v.timing?.prepared = v.timing?.elapsed;
       if (v.value.hasError) throw StateError(v.value.errorDescription!);
       if (speed != 1) await v.setPlaybackSpeed(speed);
       if (!mounted || video != v) return;
@@ -457,14 +479,18 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     } catch (error) {
       if (!mounted || video != v) return;
       screen(false);
-      if (!direct && v.canRetryDirect && v.active!()) {
+      if (!retry &&
+          !direct &&
+          (v.canRetryDirect || v.usedPreferred) &&
+          v.active!()) {
         return load(
           choice,
           position,
           autoPlay: wantPlay,
           initial: initial,
           fallback: fallback,
-          direct: true,
+          direct: !v.usedPreferred,
+          retry: true,
         );
       }
       if (fallback != null &&
@@ -476,6 +502,15 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
             SnackBar(content: Text('$choice 暂不可用，已切换到 $fallback')),
           );
         }
+        return;
+      }
+      startupMemory.evict(widget.page.url);
+      if (widget.startup?.hit == true &&
+          initial &&
+          widget.onRetry != null &&
+          v.active!()) {
+        widget.startup!.hit = false;
+        widget.onRetry!();
         return;
       }
       v.removeListener(playbackChanged);

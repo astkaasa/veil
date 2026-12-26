@@ -21,6 +21,7 @@ import 'preview.dart';
 import 'preview_links.dart';
 import 'search.dart';
 import 'session.dart';
+import 'startup.dart';
 import 'source_filter.dart';
 
 Future<void> pushReader(
@@ -94,7 +95,37 @@ class Reader extends StatefulWidget {
 
 class ReaderState extends State<Reader> with WidgetsBindingObserver {
   final scroll = ScrollController();
-  final movie = GlobalKey<MovieState>();
+  var movie = GlobalKey<MovieState>();
+  StartupTrace startup = StartupTrace();
+  bool _showTiming = false;
+  Future<Map<String, String>?>? _early;
+  String? _earlyUrl;
+
+  Future<Map<String, String>?> _probe(
+    String address,
+    StartupTrace trace,
+  ) async {
+    final start = trace.now;
+    try {
+      return await host.resolve(address).timeout(const Duration(seconds: 28));
+    } on TimeoutException {
+      if (trace == startup && mounted && (_earlyUrl == address || resolving))
+        host.cancel(address);
+      return {'error': 'timeout'};
+    } catch (_) {
+      return {'error': 'engine'};
+    } finally {
+      trace.resolve = trace.now - start;
+    }
+  }
+
+  void _cancelEarly() {
+    final active = _earlyUrl;
+    _earlyUrl = null;
+    _early = null;
+    if (active != null) host.cancel(active);
+  }
+
   final previews = PreviewFocus();
   late PreviewLinks previewLinks;
   final paged = <String>{};
@@ -296,6 +327,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
         unawaited(resolveNative(current));
       }
     } else {
+      if (state == AppLifecycleState.paused) _cancelEarly();
       if (!host.desktop && state == AppLifecycleState.paused && resolving) {
         cancelResolve();
         _resumeResolve = true;
@@ -390,6 +422,9 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       changing = editing;
       error = more = moreFailed = false;
       if (!keep) {
+        // A memory hit can complete before the next frame. A refreshed
+        // document must still retire the previous native handle.
+        if (page?.video == true) movie = GlobalKey<MovieState>();
         url = address;
         page = null;
         itemUrls.clear();
@@ -397,8 +432,39 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       }
     });
     try {
-      final data = await catalogs.get(address, widget.loader, refresh: refresh);
+      final trace = startup = StartupTrace();
+      if (refresh) startupMemory.evict(address);
+      final detail = catalogs.get(address, widget.loader, refresh: refresh);
+      if (!host.desktop &&
+          widget.active &&
+          host.foreground &&
+          !appLocked &&
+          site == 1 &&
+          Bookmark.parse(address, '')?.kind == Kind.video &&
+          !startupMemory.contains(address)) {
+        trace.parallel = true;
+        _earlyUrl = address;
+        _early = _probe(address, trace);
+      }
+      final data = await detail;
       if (!mounted || ticket != epoch) return;
+      trace.detail = trace.now;
+      if (data.probeMs != null) {
+        trace.resolve = data.probeMs;
+        trace.parallel = true;
+      }
+      if (!refresh &&
+          data.video &&
+          !data.verify &&
+          siteOf(Uri.parse(data.url)) == 1) {
+        trace.hit = data.sourceCached || startupMemory.restore(data);
+      }
+      if (data.url != _earlyUrl ||
+          !data.video ||
+          data.verify ||
+          data.sources.isNotEmpty ||
+          !widget.active)
+        _cancelEarly();
       if (keep && !data.verify && !keepsListSelection(address, data.url)) {
         throw const FormatException();
       }
@@ -434,6 +500,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
       }
     } catch (_) {
       if (mounted && ticket == epoch) {
+        _cancelEarly();
         setState(() {
           error = page == null;
           busy = refreshing = changing = false;
@@ -944,6 +1011,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
   bool _resumeResolve = false;
   String? sourceError;
   void cancelResolve() {
+    _cancelEarly();
     _resumeResolve = false;
     requestId++;
     if (!resolving) return;
@@ -982,26 +1050,24 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
         p.sources.isNotEmpty) {
       return;
     }
+    if (!manual &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
+      _cancelEarly();
+      _resumeResolve = true;
+      return;
+    }
     final ticket = ++requestId;
     setState(() {
       resolving = true;
       sourceError = null;
     });
     try {
-      final info = await host
-          .resolve(p.url)
-          .timeout(const Duration(seconds: 28));
+      final early = _early;
+      _early = null;
+      _earlyUrl = null;
+      final info = await (early ?? _probe(p.url, startup));
       if (!mounted || ticket != requestId || page != p) return;
       if (!acceptStream(p, info)) sourceError = info?['error'] ?? 'timeout';
-    } on TimeoutException {
-      if (mounted && ticket == requestId) {
-        sourceError = 'timeout';
-        host.cancel(p.url);
-      }
-    } on PlatformException {
-      if (ticket == requestId) sourceError = 'engine';
-    } on MissingPluginException {
-      if (ticket == requestId) sourceError = 'engine';
     } finally {
       if (mounted && requestId == ticket && page == p) {
         setState(() => resolving = false);
@@ -1015,6 +1081,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
     suspend();
     if (p == null) return;
     final ticket = requestId;
+    startupMemory.clear();
     setState(() => sourceError = null);
     Map<String, String>? info;
     try {
@@ -1197,6 +1264,7 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                   p,
                   history,
                   key: movie,
+                  startup: startup,
                   active: widget.active,
                   onPlay: previews.stop,
                   onSitePlayer: sitePlayer,
@@ -1220,6 +1288,13 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+                if (p.video)
+                  IconButton(
+                    tooltip: '播放耗时',
+                    icon: const Icon(Icons.timer_outlined),
+                    isSelected: _showTiming,
+                    onPressed: () => setState(() => _showTiming = !_showTiming),
+                  ),
                 if (!back && b != null)
                   IconButton(
                     tooltip: marked(b) ? '取消收藏' : '收藏',
@@ -1244,6 +1319,40 @@ class ReaderState extends State<Reader> with WidgetsBindingObserver {
                     label: const Text('筛选'),
                     onPressed: changing ? null : filters,
                   ),
+              ],
+            ),
+          ),
+        ),
+      if (p.video && _showTiming)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('播放耗时', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                StreamBuilder<int>(
+                  stream:
+                      Stream.periodic(
+                        const Duration(milliseconds: 500),
+                        (i) => i,
+                      ).takeWhile(
+                        (_) =>
+                            startup.attempts.lastOrNull?.measuring ?? resolving,
+                      ),
+                  builder: (_, _) => Text(startup.report()),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: const Text('复制耗时'),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: startup.report()),
+                    );
+                    if (mounted) notify('耗时已复制');
+                  },
+                ),
               ],
             ),
           ),

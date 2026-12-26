@@ -12,12 +12,50 @@ import org.json.JSONTokener;
 import org.json.JSONException;
 import io.flutter.plugin.common.MethodChannel;
 
-/** One short-lived WebView per detail page, shared session with manual verification.
+/** Reuse only a confirmed blank WebView, never the previous video document.
  * Only HTTPS manifest addresses and the browser's public user agent leave the view. */
 final class StreamResolver extends WebViewClient {
     private final Activity owner;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private WebView view;
+    private WebView view, spare;
+    private boolean blank;
+    private final Handler idle = new Handler(Looper.getMainLooper());
+    void releaseSpare(){
+        idle.removeCallbacksAndMessages(null);
+        if(spare!=null)spare.destroy();
+        spare=null;
+        blank=false;
+    }
+    private WebView acquire(){
+        if(!blank || spare==null){
+            releaseSpare();
+            return new WebView(owner);
+        }
+        idle.removeCallbacksAndMessages(null);
+        WebView w=spare;
+        spare=null;
+        blank=false;
+        w.clearHistory();
+        return w;
+    }
+    private void retire(WebView w){
+        spare=w;
+        w.setWebViewClient(new WebViewClient(){
+            @Override public void onPageFinished(WebView v,String url){
+                if(v==spare && "about:blank".equals(url) && url.equals(v.getUrl()))blank=true;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
+                return !"about:blank".equals(r.getUrl().toString());
+            }
+            @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail d){
+                if(v==spare)releaseSpare();
+                return true;
+            }
+        });
+        w.stopLoading();
+        w.loadUrl("about:blank");
+        idle.postDelayed(this::releaseSpare,30000);
+    }
     private MethodChannel.Result reply;
     private String page;
     private String snapshot="null";
@@ -57,12 +95,12 @@ final class StreamResolver extends WebViewClient {
     }
 
     void start(String url, MethodChannel.Result result) {
-        cancel();
+        finish(null);
         if (Sites.index(url) != 1) { result.success(null); return; }
         page = url;
         reply = result;
         try {
-            WebView w = view = new WebView(owner);
+            WebView w = view = acquire();
             WebSettings settings = w.getSettings();
             settings.setAllowFileAccess(false);
             settings.setAllowContentAccess(false);
@@ -93,9 +131,13 @@ final class StreamResolver extends WebViewClient {
     }
     @Override public void onPageCommitVisible(WebView w,String url){ schedule(w); }
     @Override public void onPageFinished(WebView w,String url){ schedule(w); }
+    @Override public void onLoadResource(WebView w,String address){
+        // Resource activity is only a wakeup. Only the player snapshot can supply the URL.
+        if(w==view && Sites.manifest(address) && Sites.sameVideo(page,w.getUrl()))schedule(w);
+    }
     private int probes;
     private void schedule(WebView w){
-        if(w!=view)return;
+        if(w!=view || "about:blank".equals(w.getUrl()))return;
         main.removeCallbacks(probe);
         main.post(probe);
     }
@@ -104,15 +146,16 @@ final class StreamResolver extends WebViewClient {
         if(w==null)return;
         if(Sites.challenge(w.getUrl())) { fail("verify"); return; }
         if(!Sites.sameVideo(page,w.getUrl())) { fail("missing"); return; }
+        MethodChannel.Result ownerReply=reply;
         sample(w,page,true,src->{
-            if(w!=view)return;
+            if(w!=view || ownerReply!=reply)return;
             if("verify".equals(src)){fail("verify");return;}
             if(src!=null && Sites.sameVideo(page,w.getUrl())){
                 finish(info(w,src));
                 return;
             }
             main.removeCallbacks(probe);
-            main.postDelayed(probe,probes++ < 5 ? 180 : 750);
+            main.postDelayed(probe,probes++ < 8 ? 100 : probes < 20 ? 250 : 700);
         });
     }
     @Override public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e) {
@@ -123,7 +166,7 @@ final class StreamResolver extends WebViewClient {
         return true;
     }
     void cancelPage(String address){if(address!=null && address.equals(page))cancel();}
-    void cancel(){finish(null);}
+    void cancel(){finish(null);releaseSpare();}
     private void fail(String code){finish(Collections.singletonMap("error",code));}
     private void finish(Map<String,String> info) {
         main.removeCallbacksAndMessages(null);
@@ -134,7 +177,9 @@ final class StreamResolver extends WebViewClient {
         reply=null;
         if(w!=null){
             if(w.getParent() instanceof ViewGroup)((ViewGroup)w.getParent()).removeView(w);
-            w.destroy();
+            if(info!=null && info.containsKey("url") && !owner.isFinishing()){
+                try { retire(w); } catch(RuntimeException error){releaseSpare();}
+            }else w.destroy();
         }
         if(result!=null)result.success(info);
     }

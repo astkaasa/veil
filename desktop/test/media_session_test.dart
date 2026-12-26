@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,49 @@ import 'package:veil_desktop/desktop.dart';
 import 'package:veil_desktop/web_session.dart';
 
 void main() {
+  test(
+    'concurrent requests share only an in-flight cookie read for the exact URI',
+    () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => http.close(force: true));
+      final source = Uri.parse('http://127.0.0.1:${http.port}/a.ts');
+      final received = <String?>[];
+      http.listen((r) async {
+        received.add(r.headers.value('cookie'));
+        await r.response.close();
+      });
+      int reads = 0;
+      final gate = Completer<String?>();
+      final session = await MediaSession.open(
+        source,
+        allowed: (u) => u == source,
+        headers: {},
+        cookies: (u) async => ++reads == 1 ? gate.future : null,
+      );
+      addTearDown(session.close);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<void> load() async {
+        final res = await (await client.getUrl(session.local)).close();
+        await res.drain<void>();
+      }
+
+      final pair = Future.wait([load(), load()]);
+      while (reads == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      gate.complete('active=1');
+      await pair;
+      expect(reads, 1);
+      await load();
+      expect(received, ['active=1', 'active=1', null]);
+    },
+  );
+
   test('media cookies stay in the service that opened the player', () {
     expect(
       mediaDestination(0, Uri.parse('https://a.phncdn.com/main.m3u8')),

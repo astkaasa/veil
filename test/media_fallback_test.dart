@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil/platform.dart';
+import 'package:veil/startup.dart';
 import 'package:veil/playback_controller.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -78,6 +79,14 @@ void main() {
         addTearDown(() => decoder.client.close(force: true));
         VideoPlayerPlatform.instance = decoder;
         host = _Host(cookie);
+        startupMemory.clear();
+        addTearDown(startupMemory.clear);
+        if (cookie != null)
+          startupMemory.route(
+            startupMemory.epoch,
+            'https://missav.ws|https://video.surrit.com',
+            true,
+          );
         final transport = _Upstream(
           Uri.parse('http://127.0.0.1:${server.port}'),
           HttpClient(),
@@ -86,6 +95,8 @@ void main() {
         PlaybackController open(bool direct) => PlaybackController(
           source,
           direct: direct,
+          learn: cookie != null,
+          timing: StartupTrace().begin(),
           httpHeaders: const {
             'Origin': 'https://missav.ws',
             'Referer': 'https://missav.ws/',

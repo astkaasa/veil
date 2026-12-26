@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'catalog.dart';
+import 'startup.dart';
 
 /// Restrict credentialed requests to the originating service and its media CDN.
 bool mediaDestination(int site, Uri uri) {
@@ -27,18 +28,39 @@ class MediaSession {
     this._cookies,
     this._headers,
     this._client,
+    this._poolKey,
+    this.timing,
   );
   final HttpServer _server;
   final bool Function(Uri) _allowed;
   final Future<String?> Function(Uri) _cookies;
   final Map<String, String> _headers;
   final HttpClient _client;
+  final String? _poolKey;
+  final int _stamp = startupMemory.epoch;
+  final StartupAttempt? timing;
+  int _busy = 0;
+  final _pending = <Uri, Future<String?>>{};
+  Future<String?> _lookup(Uri url) => _pending.putIfAbsent(url, () {
+    final t = timing;
+    final start = t?.elapsed ?? 0;
+    return Future.sync(
+      () => _cookies(url),
+    ).timeout(const Duration(seconds: 2)).whenComplete(() {
+      _pending.remove(url);
+      if (t != null && t.measuring) {
+        t.lookups++;
+        t.cookies += t.elapsed - start;
+      }
+    });
+  });
   final _targets = <String, Uri>{};
   final _paths = <Uri, String>{};
   final _random = Random.secure();
   bool _closed = false;
   bool _credentialed = false;
   bool _denied = false;
+  void Function()? onEntryDenied;
   bool get anonymousDenial => _denied && !_credentialed;
   late final Uri local;
 
@@ -47,15 +69,21 @@ class MediaSession {
     required bool Function(Uri) allowed,
     required Future<String?> Function(Uri) cookies,
     required Map<String, String> headers,
+    StartupAttempt? timing,
   }) async {
     if (!allowed(source)) throw ArgumentError('Unsupported media origin');
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final poolKey = source.scheme == 'https' && timing != null
+        ? source.origin
+        : null;
     final session = MediaSession._(
       server,
       allowed,
       cookies,
       headers,
-      HttpClient(),
+      startupMemory.take(poolKey),
+      poolKey,
+      timing,
     );
     session._client
       ..autoUncompress = false
@@ -103,7 +131,7 @@ class MediaSession {
     String? cookie;
     bool lookupFailed = false;
     try {
-      cookie = await _cookies(url).timeout(const Duration(seconds: 2));
+      cookie = await _lookup(url);
     } catch (_) {
       lookupFailed = true;
     }
@@ -114,7 +142,7 @@ class MediaSession {
         !_closed &&
         (response.statusCode == 401 || response.statusCode == 403)) {
       try {
-        cookie = await _cookies(url).timeout(const Duration(seconds: 2));
+        cookie = await _lookup(url);
       } catch (_) {
         return response;
       }
@@ -135,6 +163,7 @@ class MediaSession {
       _credentialed = true;
     }
     if (_closed) throw const HttpException('Closed');
+    if (timing?.measuring == true) timing!.requests++;
     final req = await _client.openUrl(input.method, url);
     req.followRedirects = false;
     req.headers.set('Accept-Encoding', 'identity');
@@ -169,6 +198,8 @@ class MediaSession {
   }
 
   Future<void> _serve(HttpRequest request) async {
+    _busy++;
+    bool refusedEntry = false;
     final out = request.response;
     try {
       var url = _targets[request.uri.path];
@@ -194,6 +225,11 @@ class MediaSession {
         out.statusCode = response.statusCode;
         if (response.statusCode == 401 || response.statusCode == 403) {
           _denied = true;
+          refusedEntry =
+              request.method == 'GET' &&
+              request.uri.path == local.path &&
+              anonymousDenial;
+          if (timing?.measuring == true) timing!.status = response.statusCode;
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           await response.listen(null).cancel();
@@ -224,6 +260,7 @@ class MediaSession {
             bytes.addAll(chunk);
           }
           final data = utf8.encode(_playlist(url, utf8.decode(bytes)));
+          if (timing?.measuring == true) timing!.playlist ??= timing!.elapsed;
           out.contentLength = data.length;
           out.add(data);
         } else {
@@ -236,6 +273,8 @@ class MediaSession {
             final value = response.headers.value(name);
             if (value != null) out.headers.set(name, value);
           }
+          if (timing?.measuring == true && request.method == 'GET')
+            timing!.media ??= timing!.elapsed;
           out.bufferOutput = false;
           await out.addStream(response.timeout(const Duration(seconds: 30)));
         }
@@ -250,6 +289,8 @@ class MediaSession {
       try {
         await out.close();
       } catch (_) {}
+      _busy--;
+      if (refusedEntry && !_closed && anonymousDenial) onEntryDenied?.call();
     }
   }
 
@@ -258,7 +299,7 @@ class MediaSession {
     _closed = true;
     _paths.clear();
     _targets.clear();
-    _client.close(force: true);
+    startupMemory.release(_stamp, _busy == 0 ? _poolKey : null, _client);
     unawaited(_server.close(force: true));
   }
 }

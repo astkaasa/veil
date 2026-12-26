@@ -11,6 +11,7 @@ import 'catalog.dart';
 import 'list_filters.dart';
 import 'navigation.dart';
 import 'prefs.dart';
+import 'startup.dart';
 
 /// Cache only the first response, never the mutable list used for pagination.
 class CatalogCache {
@@ -99,12 +100,14 @@ class CatalogCache {
   }
 
   void resetMemory() {
+    startupMemory.clear();
     generation++;
     _pending.clear();
     _entries.clear();
   }
 
   void clear() {
+    startupMemory.clear();
     generation++;
     final d = folder;
     if (d != null) {

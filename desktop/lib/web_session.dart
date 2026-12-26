@@ -7,6 +7,8 @@ import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:veil/catalog.dart';
+import 'package:veil/startup.dart';
+import 'package:veil/library.dart' show Bookmark, Kind;
 import 'package:veil/prefs.dart' show privateMode;
 
 /// After a manual visit, use that site's own browser store for catalog reads.
@@ -290,6 +292,7 @@ class WebSession {
     if (!handles(url) && !_pending.contains(_site(url))) {
       final direct = await fetch(url);
       if (_clearing || _disposed) throw StateError('Session closed');
+      if (!direct.verify && direct.video) startupMemory.restore(direct);
       if (!direct.verify &&
           (_site(direct.url) != 1 ||
               !direct.video ||
@@ -413,20 +416,32 @@ class WebSession {
         }
         final html = data['html'] as String;
         if (html.length > 10 * 1024 * 1024) throw const FormatException();
+        final watch = Stopwatch()..start();
+        // Sample the main player while the HTML isolate builds the catalog.
+        final early =
+            site == 1 &&
+                Bookmark.parse(address, '')?.kind == Kind.video &&
+                !startupMemory.contains(address)
+            ? _stream(view, address).catchError((Object _) => null)
+            : null;
         final page = await compute(decodePage, (address, html));
         if (page.verify) {
           reusable = true;
           return Catalog(url, '')..verify = true;
         }
+        if (site == 1 && page.video) startupMemory.restore(page);
         if (site == 1 && page.video && page.sources.isEmpty) {
           // Allow a late, already requested main playlist. Never start playback
           // or interact with login/verification controls on the user's behalf.
           final wait = Stopwatch()..start();
+          var first = early;
           while (!_disposed && wait.elapsedMilliseconds < 2500) {
             try {
               final remaining =
                   const Duration(milliseconds: 2500) - wait.elapsed;
-              final info = await _stream(view, address).timeout(remaining);
+              final probe = first ?? _stream(view, address);
+              first = null;
+              final info = await probe.timeout(remaining);
               if (info?['error'] == 'verify')
                 return Catalog(url, '')..verify = true;
               if (info != null) {
@@ -439,9 +454,15 @@ class WebSession {
             final left = 2500 - wait.elapsedMilliseconds;
             if (left <= 0) break;
             await Future<void>.delayed(
-              Duration(milliseconds: left.clamp(1, 250)),
+              Duration(
+                milliseconds: left.clamp(
+                  1,
+                  wait.elapsedMilliseconds < 800 ? 100 : 250,
+                ),
+              ),
             );
           }
+          page.probeMs = watch.elapsedMilliseconds;
           if (page.sources.isEmpty) {
             page.sourceIssue = 'missing';
           }
@@ -452,7 +473,7 @@ class WebSession {
         }
         reusable = true;
         return page
-          ..agent = data['agent'] as String
+          ..agent = page.agent ?? data['agent'] as String
           ..persist = false;
       }
       throw TimeoutException('Browser did not finish loading');

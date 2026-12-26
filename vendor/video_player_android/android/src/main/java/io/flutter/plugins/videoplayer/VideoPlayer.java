@@ -41,6 +41,7 @@ public abstract class VideoPlayer {
   @NonNull private final VideoPlayerOptions options;
   @NonNull protected final VideoPlayerCallbacks videoPlayerEvents;
   @NonNull protected ExoPlayer exoPlayer;
+  Long firstFrameMs;
 
   /** A closure-compatible signature since {@link java.util.function.Supplier} is API level 24. */
   public interface ExoPlayerProvider {
@@ -68,6 +69,12 @@ public abstract class VideoPlayer {
   @NonNull
   protected ExoPlayer createVideoPlayer() {
     ExoPlayer exoPlayer = exoPlayerProvider.get();
+    final long start = android.os.SystemClock.elapsedRealtime();
+    exoPlayer.addListener(new androidx.media3.common.Player.Listener() {
+      @Override public void onRenderedFirstFrame() {
+        if (firstFrameMs == null) firstFrameMs = android.os.SystemClock.elapsedRealtime() - start;
+      }
+    });
     exoPlayer.setMediaItem(mediaItem);
     exoPlayer.prepare();
 

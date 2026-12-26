@@ -28,6 +28,10 @@ final class QualityChannel {
         reply.success(null);
         return;
       }
+      if ("firstFrame".equals(call.method)) {
+        reply.success(owner.firstFrameMs);
+        return;
+      }
       if ("duration".equals(call.method)) {
         reply.success(Math.max(0L, player.getDuration()));
         return;

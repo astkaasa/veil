@@ -8,6 +8,7 @@ import 'package:video_player_platform_interface/video_player_platform_interface.
 
 import 'catalog.dart';
 import 'media_session.dart';
+import 'startup.dart';
 import 'playback_seeks.dart';
 
 // A public MissAV playlist may work with the platform HTTP stack. Never
@@ -38,6 +39,8 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     VideoFormat? formatHint,
     bool mixWithOthers = false,
     bool direct = false,
+    StartupAttempt? timing,
+    bool learn = false,
   }) : this._(
          DataSource(
            sourceType: DataSourceType.network,
@@ -47,6 +50,8 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
          ),
          mixWithOthers,
          direct,
+         timing,
+         learn,
        );
   PlaybackController.file(File file, {bool mixWithOthers = false})
     : this._(
@@ -56,13 +61,42 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
         ),
         mixWithOthers,
         false,
+        null,
+        false,
       );
-  PlaybackController._(this._source, this._mix, this._direct)
-    : super(const VideoPlayerValue(duration: Duration.zero));
+  PlaybackController._(
+    this._source,
+    this._mix,
+    this._direct,
+    this.timing,
+    this._learn,
+  ) : super(const VideoPlayerValue(duration: Duration.zero));
 
   final DataSource _source;
   MediaSession? _session;
-  final bool _mix, _direct;
+  final bool _mix, _direct, _learn;
+  final StartupAttempt? timing;
+  final _stamp = startupMemory.epoch;
+  bool _preferred = false;
+  bool get usedPreferred => _preferred;
+  String get _key =>
+      "${_source.httpHeaders['Origin']}|${Uri.parse(dataSource).origin}";
+  void _recordRoute(bool direct) {
+    if (timing != null && anonymousCdnSource(_source))
+      startupMemory.route(_stamp, _key, direct);
+  }
+
+  void Function()? onProgress;
+  Future<void> _readFrame(int id) async {
+    try {
+      final value = await tracks.invokeMethod<int>('firstFrame', {
+        'playerId': id,
+      });
+      if (value != null && id == _id) timing?.frame = value;
+    } on PlatformException {
+    } on MissingPluginException {}
+  }
+
   bool _anonymousDenial = false;
   bool get canRetryDirect => _anonymousDenial && anonymousCdnSource(_source);
   String get dataSource => _source.uri!;
@@ -162,14 +196,33 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     final site = siteOf(
       Uri.tryParse(_source.httpHeaders['Referer'] ?? '') ?? Uri(),
     );
+    timing?.path = '原生直连';
     if ((_direct && anonymousCdnSource(_source)) ||
         !mediaDestination(site, uri) ||
         !host.mediaSession(site))
       return _source;
+    if (_learn && anonymousCdnSource(_source) && startupMemory.prefer(_key)) {
+      // Never apply a public route hint to an authenticated request.
+      try {
+        final cookie = await host
+            .mediaCookies(uri)
+            .timeout(const Duration(milliseconds: 350));
+        if ((cookie == null || cookie.isEmpty) && startupMemory.valid(_stamp)) {
+          _preferred = true;
+          timing?.path = '优先直连';
+          return _source;
+        }
+      } catch (_) {
+        /* keep session handling when the store is unavailable */
+      }
+    }
+    if (_phase != PlaybackPhase.creating) return _source;
+    timing?.path = '会话代理';
     final session = await MediaSession.open(
       uri,
       allowed: (url) => mediaDestination(site, url),
       cookies: host.mediaCookies,
+      timing: timing,
       headers: _source.httpHeaders,
     );
     if (_phase != PlaybackPhase.creating) {
@@ -177,6 +230,15 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
       return _source;
     }
     _session = session;
+    // A definitive rejection of the entry playlist does not need another
+    // decoder retry or desktop HEAD probe. Never act on a variant or segment.
+    if (_learn && anonymousCdnSource(_source)) {
+      session.onEntryDenied = () {
+        if (_phase == PlaybackPhase.creating && identical(session, _session)) {
+          _fail(PlatformException(code: 'video', message: 'access_denied'));
+        }
+      };
+    }
     return DataSource(
       sourceType: DataSourceType.network,
       uri: session.local.toString(),
@@ -188,6 +250,7 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     if (_phase == PlaybackPhase.creating &&
         event.eventType == VideoEventType.initialized) {
       _opening?.cancel();
+      timing?.ready = timing?.elapsed;
       _phase = PlaybackPhase.ready;
       _ready.complete();
       value = value.copyWith(
@@ -231,6 +294,8 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
 
   void _fail(Object error) {
     if (!_live && _phase != PlaybackPhase.creating) return;
+    if (timing?.measuring == true) timing!.failed = timing!.elapsed;
+    if (_preferred || _direct) _recordRoute(false);
     _anonymousDenial =
         _phase == PlaybackPhase.creating && _session?.anonymousDenial == true;
     _phase = PlaybackPhase.failed;
@@ -374,6 +439,16 @@ class PlaybackController extends ValueNotifier<VideoPlayerValue> {
     final sample = seeks.classify(actual, value.isPlaying);
     if (sample == ClockSample.stale) return null;
     final landed = sample != ClockSample.progress;
+    if (!landed &&
+        _requested &&
+        actual > current &&
+        !seeks.recovering &&
+        timing?.measuring == true) {
+      timing!.advance = timing!.elapsed;
+      _recordRoute(_preferred || _direct);
+      if (Platform.isAndroid) unawaited(_readFrame(_id!));
+      onProgress?.call();
+    }
     if (landed) _syncClock();
     if (current != actual || (landed && value.isCompleted)) {
       value = value.copyWith(

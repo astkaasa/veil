@@ -104,6 +104,8 @@ class Catalog {
   DateTime fetched = DateTime.now();
   Highlights highlights = const Highlights();
   String? agent, sourceIssue;
+  int? probeMs;
+  bool sourceCached = false;
   bool persist = true;
   bool video = false, verify = false;
 }

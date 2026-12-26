@@ -405,6 +405,7 @@ public class MainActivity extends FlutterActivity {
         view.loadUrl(url);
     }
     @Override protected void onStop(){
+        streams.releaseSpare();
         super.onStop();
         // A stopped activity no longer owns a visible PiP surface.
         if(!isChangingConfigurations() && channel!=null)channel.invokeMethod("pipChanged",false);
