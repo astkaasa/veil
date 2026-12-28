@@ -75,10 +75,37 @@ public final class PipExitTest implements PipExit.Host {
         exit.stopped();
         expect(STOPPED);
 
+        // Mode says exit, snapshot still says PiP. No more callbacks.
+        for (PipExit.State outcome : new PipExit.State[]{STOPPED, RESUMED}) {
+            enter();
+            exit.modeChanged(false);
+            state = VISIBLE;
+            for (int i = 0; i < 12; i++) tick();
+            assert queued != null && events.size() == 1;
+            state = outcome;
+            tick();
+            expect(outcome);
+        }
+
+        // Only consecutive ambiguous checks count towards the deadline.
+        enter();
+        exit.modeChanged(false);
+        for (int i = 0; i < 4; i++) tick();
+        state = VISIBLE;
+        tick();
+        state = TRANSITION;
+        for (int i = 0; i < 4; i++) tick();
+        assert queued != null && events.size() == 1;
+        tick();
+        expect(STOPPED);
+
         enter();
         exit.modeChanged(false);
         state = VISIBLE;
         tick();
+        stale = queued;
+        exit.modeChanged(true);
+        stale.run();
         assert queued == null && events.size() == 1;
         exit.stopped();
         exit.modeChanged(false);

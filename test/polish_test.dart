@@ -70,6 +70,61 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  for (final nativeAt in [
+    AppLifecycleState.paused,
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    testWidgets('no shield frame on PiP expansion at $nativeAt', (t) async {
+      prefs['shield'] = true;
+      await t.pumpWidget(const MaterialApp(home: PrivacyGate(SizedBox())));
+      inPip.accept('VISIBLE');
+      for (final state in [
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        t.binding.handleAppLifecycleStateChanged(state);
+        if (state == nativeAt) inPip.accept('RESUMED');
+        await t.pump();
+        expect(find.byType(BackdropFilter), findsNothing, reason: '$state');
+      }
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await t.pump();
+      expect(find.byType(BackdropFilter), findsOneWidget);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('interrupted expansion shields immediately and locks on pause', (
+    t,
+  ) async {
+    prefs['lock'] = true;
+    await t.pumpWidget(const MaterialApp(home: PrivacyGate(SizedBox())));
+    await t.tap(find.text('解锁 Veil'));
+    await t.pumpAndSettle();
+    inPip.accept('VISIBLE');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    inPip.accept('RESUMED');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    expect(find.byType(BackdropFilter), findsNothing);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    // Hidden disables frame scheduling. Inspect the pending privacy UI.
+    t.binding.scheduleForcedFrame();
+    await t.pump();
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    expect(appLocked, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'PiP expansion keeps the gate unlocked but stop locks immediately',
     (t) async {

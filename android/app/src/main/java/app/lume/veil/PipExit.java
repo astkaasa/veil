@@ -45,7 +45,12 @@ final class PipExit {
                 if (pending != this) return;
                 pending = null;
                 State state = host.snapshot();
-                if (state == State.VISIBLE) return; // Reentered without a callback.
+                // A stale visible snapshot after an exit is not a new mode
+                // callback. Keep one check alive until the signals agree.
+                if (state == State.VISIBLE) {
+                    checkLater(CHECKS);
+                    return;
+                }
                 if (state == State.TRANSITION && remaining > 1) {
                     checkLater(remaining - 1);
                     return;

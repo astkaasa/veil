@@ -20,17 +20,20 @@ class PrivacyGate extends StatefulWidget {
 class _Gate extends State<PrivacyGate> with WidgetsBindingObserver {
   bool hidden = false, locked = prefs['lock'] == true;
   late bool started;
+  // Android may confirm expansion before Flutter traverses
+  // paused -> hidden -> inactive -> resumed. Only ignore forward steps.
+  AppLifecycleState? _expandingFrom;
+
   void pipChange() {
-    if (!mounted) return;
-    if (inPip.value) {
-      setState(() => hidden = false);
-    } else {
-      didChangeAppLifecycleState(
-        inPip.exitedInBackground
-            ? AppLifecycleState.paused
-            : AppLifecycleState.resumed,
-      );
-    }
+    final stopped = inPip.exitedInBackground;
+    final current = WidgetsBinding.instance.lifecycleState;
+    _expandingFrom =
+        !inPip.value && !stopped && current != AppLifecycleState.resumed
+        ? current
+        : null;
+    _applyVisibility(
+      stopped ? AppLifecycleState.paused : AppLifecycleState.resumed,
+    );
   }
 
   @override
@@ -53,6 +56,20 @@ class _Gate extends State<PrivacyGate> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (inPip.value && s != AppLifecycleState.detached) return;
+    final previous = _expandingFrom;
+    if ((s == AppLifecycleState.hidden &&
+            previous == AppLifecycleState.paused) ||
+        (s == AppLifecycleState.inactive &&
+            (previous == AppLifecycleState.paused ||
+                previous == AppLifecycleState.hidden))) {
+      _expandingFrom = s;
+      return;
+    }
+    _expandingFrom = null;
+    _applyVisibility(s);
+  }
+
+  void _applyVisibility(AppLifecycleState s) {
     if (!shieldEnabled && !hidden) return;
     setState(() {
       hidden = s != AppLifecycleState.resumed;
