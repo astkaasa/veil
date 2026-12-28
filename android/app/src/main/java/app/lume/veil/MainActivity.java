@@ -4,6 +4,9 @@ import android.app.Dialog;
 import android.content.*;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import androidx.lifecycle.Lifecycle;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
@@ -124,10 +127,47 @@ public class MainActivity extends FlutterActivity {
             }catch(Exception ex){runOnUiThread(()->out.error("io","文件读写失败或超过 4 MB",null));}
         }).start();
     }
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final PipExit pipExit = new PipExit(new PipExit.Host() {
+        @Override public PipExit.State snapshot() {
+            Lifecycle.State state = getLifecycle().getCurrentState();
+            if (isChangingConfigurations()) return PipExit.State.TRANSITION;
+            if (isFinishing() || !state.isAtLeast(Lifecycle.State.STARTED))
+                return PipExit.State.STOPPED;
+            if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode())
+                return PipExit.State.VISIBLE;
+            return state == Lifecycle.State.RESUMED
+                ? PipExit.State.RESUMED : PipExit.State.TRANSITION;
+        }
+
+        @Override public void publish(PipExit.State state) {
+            if (channel != null) channel.invokeMethod("pipState", state.name());
+        }
+
+        @Override public void schedule(Runnable check, long delayMs) {
+            mainHandler.postDelayed(check, delayMs);
+        }
+
+        @Override public void cancel(Runnable check) {
+            mainHandler.removeCallbacks(check);
+        }
+    });
+
+    @Override protected void onResume() {
+        super.onResume();
+        pipExit.resumed();
+    }
+
     private boolean pip(){
         if(Build.VERSION.SDK_INT<26 || session!=null || !getPackageManager().hasSystemFeature("android.software.picture_in_picture"))return false;
-        try{return enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder()
-            .setAspectRatio(new android.util.Rational(16,9)).build());}catch(RuntimeException e){return false;}
+        try {
+            boolean entered = enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(new android.util.Rational(16,9)).build());
+            if (entered) pipExit.modeChanged(true);
+            return entered;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
     @Override public void onUserLeaveHint(){
         super.onUserLeaveHint();
@@ -135,7 +175,7 @@ public class MainActivity extends FlutterActivity {
     }
     @Override public void onPictureInPictureModeChanged(boolean enabled,android.content.res.Configuration config){
         super.onPictureInPictureModeChanged(enabled,config);
-        if(channel!=null)channel.invokeMethod("pipChanged",enabled);
+        pipExit.modeChanged(enabled);
     }
     private double level(boolean light,double delta){
         if(light){
@@ -408,10 +448,11 @@ public class MainActivity extends FlutterActivity {
         streams.releaseSpare();
         super.onStop();
         // A stopped activity no longer owns a visible PiP surface.
-        if(!isChangingConfigurations() && channel!=null)channel.invokeMethod("pipStopped",null);
+        if(!isChangingConfigurations()) pipExit.stopped();
         if(secure && session!=null && !isChangingConfigurations())session.dismiss();
     }
     @Override protected void onDestroy(){
+        pipExit.dispose();
         streams.cancel();
         if(session!=null)session.dismiss();
         writes.shutdown();

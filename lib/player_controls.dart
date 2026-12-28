@@ -297,7 +297,7 @@ class _ControlState extends State<_Controls> {
   Future<void> pip() async {
     if (!playing) await v.play();
     if (!mounted) return;
-    inPip.value = true;
+    inPip.accept('VISIBLE');
     bool? ok;
     try {
       ok = await bridge.invokeMethod<bool>('pip');
@@ -305,7 +305,7 @@ class _ControlState extends State<_Controls> {
       ok = false;
     }
     if (ok != true) {
-      inPip.stopped();
+      inPip.accept(host.foreground ? 'RESUMED' : 'STOPPED');
       if (mounted) banner('此设备不支持画中画');
     }
   }

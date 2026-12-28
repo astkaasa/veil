@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,56 +9,23 @@ final watched = <String, dynamic>{};
 final queries = <String, dynamic>{};
 final settingsVersion = ValueNotifier(0);
 
-// Android can report an expansion before Flutter has resumed. Both playback
-// and the privacy gate should see one settled exit, never a transient stop.
+// Android resolves mode changes against Activity visibility. Flutter's
+// lifecycle stream can lag behind the native decision in either direction.
 final inPip = PipVisibility();
 
-class PipVisibility extends ValueNotifier<bool> with WidgetsBindingObserver {
+class PipVisibility extends ValueNotifier<bool> {
   PipVisibility() : super(false);
-  Timer? _exitLimit;
 
-  // Both consumers make the same decision after an exit. A missing onStop
-  // can leave Flutter inactive (onPause), hidden or paused indefinitely.
-  bool get exitedInBackground =>
-      !value &&
-      WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+  bool exitedInBackground = false;
 
-  @override
-  set value(bool visible) {
-    final state = WidgetsBinding.instance.lifecycleState;
-    if (!visible &&
-        value &&
-        (state == AppLifecycleState.inactive ||
-            state == AppLifecycleState.hidden ||
-            state == AppLifecycleState.paused)) {
-      // Only a mode exit starts the grace period. Repeated callbacks must
-      // not prolong it, and an actual PiP session has no time limit.
-      if (_exitLimit != null) return;
-      WidgetsBinding.instance.addObserver(this);
-      _exitLimit = Timer(const Duration(seconds: 1), stopped);
-      return;
+  void accept(String? state) {
+    if (state == 'VISIBLE') {
+      exitedInBackground = false;
+      value = true;
+    } else if (state == 'RESUMED' || state == 'STOPPED') {
+      exitedInBackground = state == 'STOPPED';
+      value = false;
     }
-    _settle(visible);
-  }
-
-  // onStop is conclusive even when Flutter was already paused inside PiP.
-  void stopped() => _settle(false);
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed ||
-        state == AppLifecycleState.detached) {
-      stopped();
-    }
-  }
-
-  void _settle(bool visible) {
-    if (_exitLimit != null) {
-      _exitLimit!.cancel();
-      _exitLimit = null;
-      WidgetsBinding.instance.removeObserver(this);
-    }
-    super.value = visible;
   }
 }
 

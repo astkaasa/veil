@@ -77,46 +77,27 @@ void main() {
       await t.pumpWidget(const MaterialApp(home: PrivacyGate(SizedBox())));
       await t.tap(find.text('解锁 Veil'));
       await t.pumpAndSettle();
-      inPip.value = true;
+      inPip.accept('VISIBLE');
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await t.pump();
       expect(appLocked, isFalse);
-      inPip.value = false;
+      await t.pump(const Duration(seconds: 2));
+      inPip.accept('RESUMED');
       await t.pump();
+      expect(appLocked, isFalse);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
       expect(inPip.value, isFalse);
       expect(appLocked, isFalse);
-      inPip.value = true;
+      inPip.accept('VISIBLE');
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      inPip.value = false;
-      inPip.stopped();
+      inPip.accept('STOPPED');
       await t.pump();
       expect(appLocked, isTrue);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpWidget(const SizedBox());
     },
   );
-  testWidgets('PiP timeout restores the privacy lock even without onStop', (
-    t,
-  ) async {
-    prefs['lock'] = true;
-    await t.pumpWidget(const MaterialApp(home: PrivacyGate(SizedBox())));
-    await t.tap(find.text('解锁 Veil'));
-    await t.pumpAndSettle();
-    inPip.value = true;
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    inPip.value = false;
-    await t.pump(const Duration(milliseconds: 900));
-    expect(appLocked, isFalse);
-    await t.pump(const Duration(milliseconds: 100));
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await t.pump();
-    expect(appLocked, isTrue);
-    expect(find.text('解锁 Veil'), findsOneWidget);
-    await t.pumpWidget(const SizedBox());
-  });
-
   testWidgets('appearance, privacy and cache controls fit small phone', (
     t,
   ) async {

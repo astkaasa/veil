@@ -555,11 +555,17 @@ class MovieState extends State<Movie> with WidgetsBindingObserver {
     if (inPip.exitedInBackground) pause();
   }
 
+  bool _wasPaused = false;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _retryResume();
+    // Flutter inserts hidden in both directions. paused -> hidden is a
+    // return to the foreground, possibly after native PiP expansion.
     final background =
-        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
+        state == AppLifecycleState.paused ||
+        (state == AppLifecycleState.hidden && !_wasPaused);
+    _wasPaused = state == AppLifecycleState.paused;
     if (state == AppLifecycleState.detached ||
         (background && (!inPip.value || appLocked || !widget.active))) {
       pause();

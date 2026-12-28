@@ -46,8 +46,7 @@ Future<void> startVeil(
   restoreSession(data);
   if (!host.desktop) {
     bridge.setMethodCallHandler((call) async {
-      if (call.method == 'pipChanged') inPip.value = call.arguments == true;
-      if (call.method == 'pipStopped') inPip.stopped();
+      if (call.method == 'pipState') inPip.accept(call.arguments as String?);
       if (call.method == 'incoming') {
         incomingLinks.receive(call.arguments as String);
       }

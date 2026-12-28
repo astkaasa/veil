@@ -182,100 +182,63 @@ void main() {
   ) async {
     media.duration = known;
     final m = await open(t);
-    inPip.value = true;
-    addTearDown(() => inPip.value = false);
+    inPip.accept('VISIBLE');
+    addTearDown(() => inPip.accept('RESUMED'));
     for (final state in [AppLifecycleState.hidden, AppLifecycleState.paused]) {
       t.binding.handleAppLifecycleStateChanged(state);
       await t.pump();
       expect(m.video!.playing, isTrue);
     }
-    inPip.value = false;
-    inPip.stopped();
+    inPip.accept('STOPPED');
     await t.pump();
     expect(m.video!.playing, isFalse);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await close(t);
   });
 
-  for (final state in [
-    AppLifecycleState.inactive,
-    AppLifecycleState.hidden,
-    AppLifecycleState.paused,
-  ]) {
-    testWidgets('PiP exit without stop is bounded in ${state.name}', (t) async {
-      final m = await open(t);
-      addTearDown(() {
-        inPip.stopped();
-        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      });
-      inPip.value = true;
-      t.binding.handleAppLifecycleStateChanged(state);
-      await t.pump(const Duration(seconds: 2));
-      expect(m.video!.playing, isTrue);
-      inPip.value = false;
-      await t.pump(const Duration(milliseconds: 900));
-      expect(m.video!.playing, isTrue);
-      inPip.value = false; // Duplicate mode callback cannot restart the timer.
-      await t.pump(const Duration(milliseconds: 100));
-      expect(inPip.value, isFalse);
-      expect(m.video!.playing, isFalse);
-      expect(m.keepingAwake, isFalse);
-      inPip.stopped();
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await t.pump();
-      expect(m.video!.playing, isFalse);
-      await close(t);
-    });
+  for (final nativeFirst in [true, false]) {
+    for (final paused in [true, false]) {
+      testWidgets(
+        'slow PiP expansion nativeFirst=$nativeFirst paused=$paused',
+        (t) async {
+          final m = await open(t);
+          if (paused) await m.video!.pause();
+          inPip.accept('VISIBLE');
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          await t.pump(const Duration(milliseconds: 1800));
+          expect(m.video!.playing, !paused);
+          if (nativeFirst) inPip.accept('RESUMED');
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          await t.pump(const Duration(milliseconds: 200));
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          if (!nativeFirst) inPip.accept('RESUMED');
+          await t.pump(const Duration(seconds: 2));
+          expect(m.video!.playing, !paused);
+          expect(media.plays, [1]);
+          expect(inPip.value, isFalse);
+          await close(t);
+        },
+      );
+    }
   }
 
-  testWidgets('PiP reentry cancels the pending exit', (t) async {
+  testWidgets('native stop pauses even before Flutter observes background', (
+    t,
+  ) async {
     final m = await open(t);
-    inPip.value = true;
+    inPip.accept('VISIBLE');
+    inPip.accept('STOPPED');
+    await t.pump();
+    expect(m.video!.playing, isFalse);
+    expect(m.keepingAwake, isFalse);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    inPip.value = false;
-    await t.pump(const Duration(milliseconds: 700));
-    inPip.value = true;
-    await t.pump(const Duration(seconds: 2));
-    expect(inPip.value, isTrue);
-    expect(m.video!.playing, isTrue);
-    inPip.value = false;
-    await t.pump(const Duration(milliseconds: 900));
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await t.pump(const Duration(seconds: 2));
-    expect(inPip.value, isFalse);
-    expect(m.video!.playing, isTrue);
+    await t.pump();
     expect(media.plays, [1]);
     await close(t);
   });
 
-  for (final exitFirst in [true, false]) {
-    testWidgets('return from PiP keeps playback intent, exitFirst=$exitFirst', (
-      t,
-    ) async {
-      media.duration = known;
-      final m = await open(t);
-      inPip.value = true;
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      expect(m.video!.playing, isTrue);
-      if (exitFirst) inPip.value = false;
-      await t.pump(const Duration(milliseconds: 60));
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      inPip.value = false;
-      await t.pump(const Duration(seconds: 1));
-      expect(m.video!.playing, isTrue);
-      expect(media.plays, [1]);
-      await m.video!.pause();
-      inPip.value = true;
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      inPip.value = false;
-      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await t.pump(const Duration(seconds: 1));
-      expect(m.video!.playing, isFalse);
-      expect(media.plays, [1]);
-      await close(t);
-    });
-  }
   testWidgets('A. older resume point survives seek timeout and late length', (
     t,
   ) async {
@@ -752,13 +715,13 @@ void main() {
     (t) async {
       media.duration = known;
       final m = await open(t);
-      inPip.value = true;
-      addTearDown(() => inPip.value = false);
+      inPip.accept('VISIBLE');
+      addTearDown(() => inPip.accept('RESUMED'));
       m.didChangeAppLifecycleState(AppLifecycleState.inactive);
       await move(t, 6);
       expect(m.video!.playing, isTrue);
       expect(m.video!.current.inSeconds, 6);
-      inPip.value = false;
+      inPip.accept('RESUMED');
       m.didChangeAppLifecycleState(AppLifecycleState.hidden);
       await t.pump();
       expect(m.video!.playing, isFalse);

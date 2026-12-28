@@ -175,6 +175,51 @@ class _FixtureClient extends Fake implements HttpClient {
   void close({bool force = false}) => client.close(force: force);
 }
 
+Future<Uri> servePlaylist(File sample, List<String> requests) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  addTearDown(() => server.close(force: true));
+  final entry = Uri.parse('http://127.0.0.1:${server.port}/main.m3u8');
+  final media = <String, File>{};
+  final list = (await sample.readAsLines())
+      .map((line) {
+        if (line.isEmpty || line.startsWith('#')) return line;
+        final path = '/part${media.length}.ts';
+        media[path] = File.fromUri(sample.uri.resolve(line));
+        return path;
+      })
+      .join('\n');
+  server.listen((r) async {
+    final path = r.uri.path;
+    requests.add(path);
+    expect(r.headers.value('cookie'), isNull);
+    if (path == '/blocked.m3u8') {
+      r.response.statusCode = 403;
+    } else if (path == '/main.m3u8') {
+      r.response.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
+      r.response.write('$list\n');
+    } else if (media.containsKey(path)) {
+      r.response.headers.set('Content-Type', 'video/mp2t');
+      await r.response.addStream(media[path]!.openRead());
+    } else {
+      r.response.statusCode = 404;
+    }
+    await r.response.close();
+  });
+  return entry;
+}
+
+// Production HLS uses HTTP. Keep file loading as an explicit A/B diagnostic
+// for libmpv builds that handle local segment paths differently.
+Future<PlaybackController Function()> playbackFixture(File sample) async {
+  if (Platform.environment['VEIL_HLS_FILE'] == '1') {
+    return () => PlaybackController.file(sample);
+  }
+  final requests = <String>[];
+  final entry = await servePlaylist(sample, requests);
+  addTearDown(() => print('HLS requests: ${requests.take(24)}'));
+  return () => PlaybackController(entry);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
@@ -183,7 +228,8 @@ void main() {
       final sample = await localPlaylist();
       if (sample == null) return;
       final backend = _DelayedDuration()..register();
-      final controller = PlaybackController.file(sample);
+      final open = await playbackFixture(sample);
+      final controller = open();
       addTearDown(controller.dispose);
       await controller.initialize().timeout(const Duration(seconds: 10));
       await controller.play();
@@ -193,7 +239,9 @@ void main() {
           if (position.inSeconds >= seconds) return;
           await Future<void>.delayed(const Duration(milliseconds: 100));
         }
-        fail('mpv did not reach $seconds seconds');
+        fail(
+          'mpv did not reach $seconds seconds, position=${await backend.getPosition(backend.id)}, playing=${controller.playing}',
+        );
       }
 
       await waitForPosition(1);
@@ -228,8 +276,9 @@ void main() {
     final sample = await localPlaylist();
     if (sample == null) return;
     final backend = DesktopVideo.headless()..register();
-    final c = PlaybackController.file(sample);
-    final other = PlaybackController.file(sample);
+    final open = await playbackFixture(sample);
+    final c = open();
+    final other = open();
     addTearDown(c.dispose);
     addTearDown(other.dispose);
     await c.initialize();
@@ -249,7 +298,11 @@ void main() {
       final decoder = await backend.getPosition(id);
       expect(c.confirming, isFalse);
       expect(c.playing, isFalse);
-      expect((decoder - target).inMilliseconds.abs(), lessThan(1100));
+      expect(
+        (decoder - target).inMilliseconds.abs(),
+        lessThan(1100),
+        reason: 'target=$target decoder=$decoder duration=${c.value.duration}',
+      );
       expect((c.current - decoder).inMilliseconds.abs(), lessThan(1100));
       expect((await backend.getPosition(other.playerId!)).inSeconds, 0);
     }
@@ -358,36 +411,8 @@ void main() {
     });
     HttpOverrides.global = null;
     host = _PublicHost();
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    final entry = Uri.parse('http://127.0.0.1:${server.port}/main.m3u8');
-    final media = <String, File>{};
-    final list = (await sample.readAsLines())
-        .map((line) {
-          if (line.isEmpty || line.startsWith('#')) return line;
-          final path = '/part${media.length}.ts';
-          media[path] = File.fromUri(sample.uri.resolve(line));
-          return path;
-        })
-        .join('\n');
     final requests = <String>[];
-    server.listen((r) async {
-      final path = r.uri.path;
-      requests.add(path);
-      expect(r.headers.value('cookie'), isNull);
-      if (path == '/blocked.m3u8') {
-        r.response.statusCode = 403;
-      } else if (path == '/main.m3u8') {
-        r.response.headers.set('Content-Type', 'application/vnd.apple.mpegurl');
-        r.response.write('$list\n');
-      } else if (media.containsKey(path)) {
-        r.response.headers.set('Content-Type', 'video/mp2t');
-        await r.response.addStream(media[path]!.openRead());
-      } else {
-        r.response.statusCode = 404;
-      }
-      await r.response.close();
-    });
+    final entry = await servePlaylist(sample, requests);
     startupMemory.clear();
     addTearDown(startupMemory.clear);
     final trace = StartupTrace();
